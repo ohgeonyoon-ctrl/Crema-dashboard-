@@ -159,7 +159,7 @@ public final class Ics {
             }
             seen.add(key);
             dedup.add(e);
-            if (dedup.size() >= 80) {
+            if (dedup.size() >= 150) {
                 break;
             }
         }

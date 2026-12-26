@@ -220,7 +220,7 @@ public class DashboardState {
             JSONArray ev = new JSONArray();
             int count = 0;
             for (CalEvent e : events) {
-                if (count++ >= 90) {
+                if (count++ >= 160) {
                     break;
                 }
                 JSONObject eo = new JSONObject();

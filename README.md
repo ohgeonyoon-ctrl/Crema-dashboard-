@@ -1,9 +1,10 @@
-# 크레마 카르타 플러스 E-Ink 대시보드 v2.0 (`crema-carta-plus-dashboard`)
+# 크레마 카르타 플러스 E-Ink 대시보드 v2.1 (`crema-carta-plus-dashboard`)
 
 예스24 **크레마 카르타 플러스 (CREMA0650L, 2017)** — 안드로이드 4.2.2(API 17), 6인치 Carta HD 300ppi
 **가로 1448×1072** — 를 책상 위 **흑백 E-Ink 대시보드**로 되살리는 초경량 네이티브 안드로이드 앱입니다.
 
-- v2.0 (`versionCode 2`) — v1.0과 **같은 `applicationId`(`com.ohgeonyoon.cremadashboard`) · 같은 debug 서명 · 같은 `SharedPreferences` 키(`crema_dash`, `icsUrl`, `refreshMin`, `screenOn`, `flashClean`)** 그대로 덮어 설치하면 기존에 넣어 둔 Google Calendar `.ics` 주소와 설정이 유지됩니다.
+- v2.1 (`versionCode 3`) — v2.0과 **같은 `applicationId`(`com.ohgeonyoon.cremadashboard`) · 같은 debug 서명 · 같은 `SharedPreferences` 키(`crema_dash`, `icsUrl`, `refreshMin`, `screenOn`, `flashClean`, `page`, `todosJson`, `stateJson`)** 그대로 덮어 설치하면 기존에 넣어 둔 Google Calendar `.ics` 주소와 설정이 유지됩니다.
+- v2.1 추가: **Page 1 월별 달력**(오늘 일정·할 일을 압축해 나란히 배치), **Wi-Fi 상태 감시**(`[Wi-Fi 꺼짐]` 배지 · 연결 복구 시 자동 1회 갱신), **갱신 시 Wi-Fi 자동 켜기**(설정에서 끄기 가능, Wi-Fi를 자동으로 끄지는 않음), 오프라인 오류 문구를 한글로 정리.
 - 외부 라이브러리 없음 (AndroidX/Google Play 서비스 0개, 순수 `android.app.Activity` + `Canvas` + `HttpURLConnection` + `org.json`)
 - `minSdkVersion 17` · `targetSdkVersion 28` · `compileSdkVersion 34` (AGP 8.5.2 / Gradle 8.7 / JDK 17)
 - GitHub Actions에서 **`.apk` 자동 빌드** → 아티팩트 `crema-carta-plus-dashboard`
@@ -30,9 +31,11 @@
 ### Page 1 — `일정 · 할 일`
 | 영역 | 내용 |
 | --- | --- |
-| 왼쪽 | 날짜 · 큰 시계 · 일출/일몰 · **날씨 요약 상자**(아이콘·기온·날씨·최고/최저 + `미세` `초미세` `강수 %` 배지) · **다가오는 D-Day 보드**(Google Calendar `.ics`에서 앞으로 30일 일정, 날짜/제목 + 테두리 `D-n` 배지) |
-| 오른쪽 위 | **오늘 일정 (`N건`)** — 시간 범위(`종일` 포함) + 제목, 아직 끝나지 않은 첫 일정에 **`다음 일정`** 배지 |
-| 오른쪽 아래 | **할 일 (`완료/전체`)** — `SharedPreferences` JSON 저장. **행 아무 곳이나 탭 → 완료 체크**(검정 체크박스 + 취소선), **`+ 추가`** 버튼(AlertDialog 입력), **오른쪽 `×` 탭 또는 행 길게 누르기 → 삭제 확인** |
+| 왼쪽 | 날짜 · 큰 시계 · 일출/일몰 · **날씨 요약 상자**(아이콘·기온·날씨·최고/최저 + `미세` `초미세` `강수 %` 배지) · **다가오는 D-Day 보드**(Google Calendar `.ics`에서 앞으로 30일 일정, 최대 6행, 날짜/제목 + 테두리 `D-n` 배지) |
+| 오른쪽 위 | **오늘 일정 (`N건`)** — 압축 높이(최대 4행): 시간 범위(`종일` 포함) + 제목, 아직 끝나지 않은 첫 일정에 **`다음 일정`** 배지 |
+| 오른쪽 아래 (왼쪽) | **월별 달력 (`YYYY년 M월`)** — 일~토 7열, 이번 달 전체를 한눈에. **오늘 = 검정 라운드 배지(흰 글자)**, **일정이 있는 날 = 밑줄**(`.ics` 이벤트가 있는 날, 오늘이면 배지 안 흰 밑줄). 헤더에 영문 월(`DEC 2026`), 아래 범례 |
+| 오른쪽 아래 (오른쪽) | **할 일 (`완료/전체`)** — `SharedPreferences` JSON 저장, 최대 8행. **행 아무 곳이나 탭 → 완료 체크**(검정 체크박스 + 취소선), **`+ 추가`** 버튼(AlertDialog 입력), **오른쪽 `×` 탭 또는 행 길게 누르기 → 삭제 확인** |
+| 상단 Wi-Fi 표시 | **오프라인/ Wi-Fi 꺼짐이면 페이지 제목 옆에 검정 반전 배지 `[Wi-Fi 꺼짐]`** — 두 페이지 모두 표시. 하단 푸터에 `Wi-Fi 꺼짐 — 연결하면 자동 갱신` (Wi-Fi 깨우는 중에는 `Wi-Fi 깨우는 중…`, 12초 안에 연결 안 되면 `Wi-Fi 연결 실패 — 설정 확인`) |
 
 ### 물리 버튼 (크레마 카르타 플러스 양쪽 페이지 넘김 키)
 - **양쪽 사이드 버튼 모두 화면 전환**(Page 0 ↔ Page 1). 어느 쪽이 어떤 키코드를 보내든 동작하도록 `KEYCODE_PAGE_UP/DOWN`, `VOLUME_UP/DOWN`, `DPAD_LEFT/RIGHT/UP/DOWN/CENTER`, `MEDIA_PREVIOUS/NEXT`, `F11/F12`를 모두 처리하고, 250ms 디바운스로 바운스를 막습니다.
@@ -40,10 +43,17 @@
 - 현재 페이지는 `SharedPreferences`에 기억되어 앱을 다시 열어도 유지됩니다.
 - `새로고침`은 화면 상단 버튼을 누릅니다.
 
+### Wi-Fi 상태 감시 · 자동 복구 (v2.1)
+- **이벤트 기반 감시**: 화면이 켜져 있는 동안(`onResume` 등록 / `onPause` 해제) `ConnectivityManager.CONNECTIVITY_ACTION` 브로드캐스트를 받고, 1분 틱마다 연결 상태를 재확인합니다. **상태가 바뀔 때만 다시 그립니다** (배터리 폴링 없음).
+- **오프라인 / Wi-Fi 꺼짐**: 상단 제목 옆에 **검정 반전 배지 `[Wi-Fi 꺼짐]`** + 푸터 `Wi-Fi 꺼짐 — 연결하면 자동 갱신`.
+- **다시 연결되면(오프라인 → 온라인)**: 배지를 즉시 지우고, 약 3초 뒤 데이터가 오래되었거나(10분 초과) 비어 있으면(주간 예보·시세·날씨 없음 등) **조용히 1회 자동 갱신**합니다.
+- **갱신 시 Wi-Fi 자동 켜기(기본 ON)**: 수동 `새로고침`·예약 갱신이 오프라인에서 시작되면 `WifiManager.setWifiEnabled(true)`(이미 켜져 있으나 미연결이면 `reconnect()` 1회)를 안전하게 호출하고, **백그라운드 스레드에서 1초 간격·최대 12초** 연결을 기다립니다(UI 스레드 차단 없음, 대기 중 푸터 `Wi-Fi 깨우는 중…`). 12초 안에 연결되면 바로 정상 수집, 실패하면 `Wi-Fi 연결 실패 — 설정 확인`과 `[Wi-Fi 꺼짐]` 배지를 유지하고 종료합니다. **Wi-Fi를 자동으로 끄는 동작은 없습니다.**
+
 ### 설정 (`설정` 버튼)
 - 자동 새로고침 주기: **15 / 30 / 60 / 120 / 180분** (기존 저장값 유지)
 - Google Calendar **비공개 iCal 주소(.ics)** (선택)
 - 30분마다 화면 전체 깜빡임(잔상 제거) — 기본 꺼짐
+- **`갱신 시 Wi-Fi 자동 켜기`** — 기본 켜짐(`SharedPreferences("crema_dash")` 키 `autoWakeWifi`), 끄면 Wi-Fi를 건드리지 않고 오프라인 문구만 표시
 
 ---
 
@@ -81,7 +91,7 @@
 2. 아래로 스크롤 → **`캘린더 통합`** → **`비공개 주소의 iCal 형식`** 의 주소를 복사
    (예: `https://calendar.google.com/calendar/ical/…/private-…/basic.ics`).
 3. 크레마 대시보드 상단 **`설정`** → `Google Calendar 비공개 iCal 주소` 칸에 붙여넣고 **`저장`**.
-4. 잠시 후 **오늘 일정**(`다음 일정` 배지)과 **다가오는 D-Day 보드**(30일 이내, `D-3` 배지)가 표시됩니다.
+4. 잠시 후 **오늘 일정**(`다음 일정` 배지), **월별 달력**(일정 있는 날 밑줄·오늘 검정 배지), **다가오는 D-Day 보드**(30일 이내, `D-3` 배지)가 표시됩니다.
 
 - 이 주소는 비밀 링크이므로 다른 사람과 공유하지 마세요. 기기 안 `SharedPreferences`에만 저장됩니다.
 - 지원: 종일 일정, 시간 지정 일정(UTC `Z` / `TZID`), 반복 일정(매일·매주(BYDAY)·매월·매년, `INTERVAL`/`COUNT`/`UNTIL`), `EXDATE` 제외, `RECURRENCE-ID` 개별 변경.
@@ -109,7 +119,8 @@
   - 전체 화면 잔상 제거 깜빡임은 설정을 켠 경우에만 30분마다 동작(기본 꺼짐).
 - **오프라인 캐시**: 마지막 성공 데이터 전체를 `SharedPreferences`에 JSON으로 저장 → 부팅 직후·와이파이 끊김에도 화면이 비지 않습니다.
 - **배터리**: `ACTION_BATTERY_CHANGED` 스티키 브로드캐스트로 표시(충전 중이면 `%` 뒤에 `+`), 값이 바뀔 때만 다시 그림.
-- **권한**: `INTERNET`, `ACCESS_NETWORK_STATE` 2개만 사용.
+- **권한**: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` (v2.1에서 Wi-Fi 상태 감시·자동 켜기용 2개 추가).
+- **일정 파싱 범위 (v2.1)**: `.ics`를 이번 달 1일부터 31일 뒤까지 파싱하므로 월별 달력의 지난 날들도 일정 밑줄이 표시됩니다. D-Day 보드는 그대로 오늘~30일만, 오늘 일정은 오늘만 표시.
 
 ---
 
@@ -136,15 +147,15 @@ gradle assembleDebug
 crema-dashboard/
 ├── .github/workflows/build-apk.yml        # GitHub Actions APK 빌드
 ├── settings.gradle · build.gradle · gradle.properties
-├── app/build.gradle                        # versionCode 2 · versionName "2.0" · minSdk 17 · targetSdk 28 · compileSdk 34
+├── app/build.gradle                        # versionCode 3 · versionName "2.1" · minSdk 17 · targetSdk 28 · compileSdk 34
 └── app/src/main/
     ├── AndroidManifest.xml                # 가로 고정 · 전체화면 · 권한 2개 (INTERNET, ACCESS_NETWORK_STATE)
     ├── res/raw/roots.pem                  # 번들 루트 CA 7종
     ├── res/values/strings.xml · styles.xml
     ├── res/drawable/ic_launcher.png
     └── java/com/ohgeonyoon/cremadashboard/
-        ├── MainActivity.java              # 캐시 로드 · 갱신 파이프라인 · 설정 · 할 일 · 물리키(양쪽 페이지 전환) · 나가기
-        ├── DashboardView.java             # 전체 UI 커스텀 Canvas 드로잉(1448×1072 설계 좌표) · 2페이지 · 터치/길게누르기
+        ├── MainActivity.java              # 캐시 로드 · 갱신 파이프라인 · 설정 · 할 일 · 물리키(양쪽 페이지 전환) · 나가기 · Wi-Fi 감시/자동 켜기
+        ├── DashboardView.java             # 전체 UI 커스텀 Canvas 드로잉(1448×1072 설계 좌표) · 2페이지 · 월별 달력 · [Wi-Fi 꺼짐] 배지 · 터치/길게누르기
         ├── DashboardState.java            # 화면 데이터 모델(시간별/7일/시세/할 일) + SharedPreferences JSON 캐시
         ├── OpenMeteo.java                 # 날씨(현재·시간별·7일) · 대기질 파서
         ├── Frankfurter.java               # 환율 파서

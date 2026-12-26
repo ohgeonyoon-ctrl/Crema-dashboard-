@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -35,11 +36,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * E-Ink dashboard v2.0 for Crema Carta Plus (CREMA0650L, Android 4.2.2 / API 17, 1448x1072 landscape).
- * Two pages: 0 = 날씨·지표, 1 = 일정·할 일. Both side page keys toggle the page.
+ * E-Ink dashboard v2.1 for Crema Carta Plus (CREMA0650L, Android 4.2.2 / API 17, 1448x1072 landscape).
+ * Two pages: 0 = 날씨·지표, 1 = 일정·할 일 (v2.1: monthly calendar + compact today/to-do).
+ * Both side page keys toggle the page.
  * Talks to Open-Meteo (weather + air quality), Frankfurter (exchange rates),
  * Yahoo Finance (market quotes, with Naver/Coinbase fallback for API 17 TLS)
  * and an optional Google Calendar iCal (.ics) secret URL. No third-party libraries.
+ * v2.1 adds: event-driven Wi-Fi status monitor ([Wi-Fi 꺼짐] badge + quiet refresh on reconnect)
+ * and an optional gentle Wi-Fi wake when a refresh runs while Wi-Fi is off (never turns it off).
  */
 public class MainActivity extends Activity implements DashboardView.Listener {
 
@@ -53,6 +57,7 @@ public class MainActivity extends Activity implements DashboardView.Listener {
     private static final String K_EVENTS_AT = "eventsAt";
     private static final String K_TODOS = "todosJson";
     private static final String K_PAGE = "page";
+    private static final String K_AUTO_WAKE_WIFI = "autoWakeWifi";
 
     /** FX and market quotes are reused for 30 minutes unless the user taps 새로고침. */
     private static final long QUOTE_CACHE_MS = 30L * 60000L;
@@ -61,6 +66,12 @@ public class MainActivity extends Activity implements DashboardView.Listener {
     /** Hardware page-key bounce guard. */
     private static final long KEY_DEBOUNCE_MS = 250L;
     private static final long FLASH_INTERVAL_MS = 30L * 60000L;
+    /** v2.1: wait for the reconnected network to settle before the quiet refresh. */
+    private static final long RECONNECT_SETTLE_MS = 3000L;
+    /** v2.1: data older than this counts as stale for the reconnect refresh. */
+    private static final long RECONNECT_STALE_MS = 10L * 60000L;
+    /** v2.1: max time a refresh waits for a woken Wi-Fi to connect. */
+    private static final long WIFI_WAKE_TIMEOUT_MS = 12000L;
 
     private DashboardView view;
     private SharedPreferences prefs;
@@ -83,15 +94,50 @@ public class MainActivity extends Activity implements DashboardView.Listener {
     private int batteryPct = -1;
     private boolean charging = false;
     private String netName = "";
+    private boolean netOnline = true;
+    private boolean netKnown = false;
+    private boolean autoWakeWifi = true;
+    private String wakeStatus = "";
 
     private int page = DashboardView.PAGE_WEATHER;
     private List<DashboardState.TodoItem> todos = new ArrayList<DashboardState.TodoItem>();
+
+    /** v2.1: event-driven Wi-Fi status monitor (no polling timer, no battery cost). */
+    private final BroadcastReceiver networkReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            refreshConnectivity(true);
+        }
+    };
+
+    /** v2.1: one quiet refresh ~3s after offline -> online, only if data is stale or missing. */
+    private final Runnable reconnectRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || refreshing || executor == null) {
+                return;
+            }
+            if (!isNetworkOnline()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            boolean stale = state.lastOkMs <= 0L || now - state.lastOkMs > RECONNECT_STALE_MS;
+            boolean missing = !state.hasWeather
+                    || state.days == null || state.days.isEmpty()
+                    || state.quotes == null || state.quotes.isEmpty()
+                    || (state.eventsConfigured && state.eventsAt <= 0L);
+            if (stale || missing) {
+                requestRefresh(false);
+            }
+        }
+    };
 
     private final Runnable minuteTick = new Runnable() {
         @Override
         public void run() {
             long now = System.currentTimeMillis();
-            updateNetworkName();
+            // v2.1: re-check connectivity each minute; redraws only if it actually changed.
+            refreshConnectivity(true);
             // Power saving: only redraw when the displayed minute actually changes.
             long minute = now / 60000L;
             if (minute != lastDrawnMinute) {
@@ -147,6 +193,7 @@ public class MainActivity extends Activity implements DashboardView.Listener {
         icsUrl = prefs.getString(K_ICS, "");
         screenOn = prefs.getBoolean(K_SCREEN, true);
         flashClean = prefs.getBoolean(K_CLEAN, false);
+        autoWakeWifi = prefs.getBoolean(K_AUTO_WAKE_WIFI, true);
         page = prefs.getInt(K_PAGE, DashboardView.PAGE_WEATHER);
         if (page != DashboardView.PAGE_WEATHER && page != DashboardView.PAGE_PLANNER) {
             page = DashboardView.PAGE_WEATHER;
@@ -171,7 +218,7 @@ public class MainActivity extends Activity implements DashboardView.Listener {
         setContentView(view);
 
         applyScreenOn();
-        updateNetworkName();
+        refreshConnectivity(false);
         scheduleMinute();
         // Draw the cached dashboard immediately, then refresh from the network.
         requestRefresh(false);
@@ -189,7 +236,12 @@ public class MainActivity extends Activity implements DashboardView.Listener {
             }
         } catch (Throwable ignored) {
         }
-        updateNetworkName();
+        // v2.1: event-driven Wi-Fi/network monitor (registered only while the screen is on)
+        try {
+            registerReceiver(networkReceiver, new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
+        } catch (Throwable ignored) {
+        }
+        refreshConnectivity(true);
         long now = System.currentTimeMillis();
         view.setNow(now, nextRefreshMs());
         view.invalidate();
@@ -205,8 +257,13 @@ public class MainActivity extends Activity implements DashboardView.Listener {
         resumed = false;
         // Power saving: no timer callbacks keep firing while the screen is not shown.
         handler.removeCallbacks(minuteTick);
+        handler.removeCallbacks(reconnectRefreshRunnable);
         try {
             unregisterReceiver(batteryReceiver);
+        } catch (Throwable ignored) {
+        }
+        try {
+            unregisterReceiver(networkReceiver);
         } catch (Throwable ignored) {
         }
         super.onPause();
@@ -298,7 +355,7 @@ public class MainActivity extends Activity implements DashboardView.Listener {
         }
     }
 
-    private void updateNetworkName() {
+    private String computeNetName() {
         String n = "오프라인";
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -318,12 +375,109 @@ public class MainActivity extends Activity implements DashboardView.Listener {
             }
         } catch (Throwable ignored) {
         }
-        if (!n.equals(netName)) {
-            netName = n;
-            if (view != null) {
-                view.setNetName(n);
+        return n;
+    }
+
+    private boolean isNetworkOnline() {
+        return !"오프라인".equals(computeNetName());
+    }
+
+    /**
+     * v2.1: re-reads connectivity and updates the [Wi-Fi 꺼짐] badge / subtitle.
+     * Redraws only when the name or online state actually changed.
+     * On offline -> online (when allowTransition) it schedules ONE quiet refresh after a 3s settle.
+     */
+    private void refreshConnectivity(boolean allowTransition) {
+        String n = computeNetName();
+        boolean nowOnline = !"오프라인".equals(n);
+        boolean changed = !n.equals(netName) || (netKnown && nowOnline != netOnline);
+        boolean cameOnline = netKnown && !netOnline && nowOnline;
+        netName = n;
+        netOnline = nowOnline;
+        netKnown = true;
+        if (view != null) {
+            view.setNetName(n);
+            view.setOffline(!nowOnline);
+        }
+        if (allowTransition) {
+            if (cameOnline) {
+                setWakeStatus("");
+                handler.removeCallbacks(reconnectRefreshRunnable);
+                handler.postDelayed(reconnectRefreshRunnable, RECONNECT_SETTLE_MS);
+            } else if (!nowOnline) {
+                handler.removeCallbacks(reconnectRefreshRunnable);
             }
         }
+        if (changed && view != null) {
+            view.invalidate();
+        }
+    }
+
+    /** v2.1: shows a short Wi-Fi wake status line in the footer (safe from any thread). */
+    private void setWakeStatus(final String s) {
+        final String status = s == null ? "" : s;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                wakeStatus = status;
+                if (view != null) {
+                    view.setWakeStatus(wakeStatus);
+                    view.invalidate();
+                }
+            }
+        });
+    }
+
+    /**
+     * v2.1: gently wakes Wi-Fi when a refresh runs while offline. NEVER turns Wi-Fi off.
+     * Runs on the background executor thread only; polls connectivity once per second up to maxMs.
+     * Returns true when the network is online before the deadline.
+     */
+    private boolean wakeWifiAndWait(long maxMs) {
+        WifiManager wm = null;
+        try {
+            wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        } catch (Throwable ignored) {
+        }
+        boolean reconnected = false;
+        if (wm != null) {
+            try {
+                if (!wm.isWifiEnabled()) {
+                    wm.setWifiEnabled(true);
+                } else {
+                    wm.reconnect();
+                    reconnected = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        long start = SystemClock.elapsedRealtime();
+        while (true) {
+            if (isNetworkOnline()) {
+                return true;
+            }
+            long elapsed = SystemClock.elapsedRealtime() - start;
+            if (elapsed >= maxMs) {
+                break;
+            }
+            // Wi-Fi was just switched on but has not connected yet -> one gentle nudge after 3s
+            if (wm != null && !reconnected && elapsed >= 3000L) {
+                try {
+                    if (wm.isWifiEnabled()) {
+                        wm.reconnect();
+                        reconnected = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return isNetworkOnline();
     }
 
     // ------------------------------------------------------------------
@@ -507,6 +661,33 @@ public class MainActivity extends Activity implements DashboardView.Listener {
 
     private void doRefreshWork(boolean manual) {
         final long now = System.currentTimeMillis();
+
+        // v2.1: if offline / Wi-Fi off and the user allows it, wake Wi-Fi and wait up to 12s
+        // (background thread only — the UI thread is never blocked).
+        if (!isNetworkOnline()) {
+            if (autoWakeWifi) {
+                setWakeStatus("Wi-Fi 깨우는 중…");
+                boolean woke = wakeWifiAndWait(WIFI_WAKE_TIMEOUT_MS);
+                if (!woke) {
+                    setWakeStatus("Wi-Fi 연결 실패 — 설정 확인");
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isFinishing()) {
+                                return;
+                            }
+                            refreshing = false;
+                            view.setRefreshing(false);
+                            view.setNow(System.currentTimeMillis(), nextRefreshMs());
+                            view.invalidate();
+                        }
+                    });
+                    return;
+                }
+                setWakeStatus("");
+            }
+        }
+
         final DashboardState next = DashboardState.fromJson(state.toJson().toString());
         final StringBuilder err = new StringBuilder();
         boolean fallback = false;
@@ -573,7 +754,9 @@ public class MainActivity extends Activity implements DashboardView.Listener {
             if (needEv) {
                 try {
                     Net.HttpResult r = Net.get(ics, false);
-                    List<DashboardState.CalEvent> ev = Ics.parse(r.body, now, now + 31L * 86400000L);
+                    // v2.1: parse from the 1st of this month so past days of the monthly calendar
+                    // also show their event underline; the D-Day board still filters to today..+30d.
+                    List<DashboardState.CalEvent> ev = Ics.parse(r.body, TimeU.startOfMonth(now), now + 31L * 86400000L);
                     next.events = ev;
                     next.eventsAt = now;
                     next.eventsError = "";
@@ -684,12 +867,22 @@ public class MainActivity extends Activity implements DashboardView.Listener {
         cb.setChecked(flashClean);
         box.addView(cb);
 
+        // v2.1: optional Wi-Fi wake when a refresh runs while Wi-Fi is off (default ON)
+        final CheckBox cbWake = new CheckBox(this);
+        cbWake.setText("갱신 시 Wi-Fi 자동 켜기 (꺼져 있으면 켜고 최대 12초 기다림)");
+        cbWake.setTextColor(Color.BLACK);
+        cbWake.setTextSize(15);
+        cbWake.setChecked(autoWakeWifi);
+        box.addView(cbWake);
+
         TextView note = new TextView(this);
         note.setText("\n· 화면유지(항상 켜짐)는 화면 상단 버튼에서 켜고 끕니다.\n"
                 + "· 위치: 부산진구 (35.16, 129.05) 고정\n"
                 + "· 환율·증시·비트코인은 30분간 캐시를 재사용합니다 (새로고침을 누르면 즉시 갱신).\n"
                 + "· 양쪽 물리 페이지 버튼으로 날씨·지표 ↔ 일정·할 일 화면을 전환합니다.\n"
                 + "· 날씨 HTTPS 연결이 구형 안드로이드에서 거부되면 자동으로 HTTP로 받아옵니다.\n"
+                + "· Wi-Fi가 꺼지면 상단에 [Wi-Fi 꺼짐] 배지가 표시되고, 다시 연결되면 오래된 데이터를 자동 갱신합니다.\n"
+                + "· '갱신 시 Wi-Fi 자동 켜기'는 갱신할 때 Wi-Fi가 꺼져 있으면 다시 켜서 최대 12초 기다립니다. Wi-Fi를 자동으로 끄지는 않습니다.\n"
                 + "· Google Calendar → 설정 → 내 캘린더 → '비공개 주소의 iCal 형식' 복사");
         note.setTextColor(Color.DKGRAY);
         note.setTextSize(12);
@@ -714,15 +907,18 @@ public class MainActivity extends Activity implements DashboardView.Listener {
                         }
                         String newIcs = et.getText() == null ? "" : et.getText().toString().trim();
                         boolean newClean = cb.isChecked();
+                        boolean newWake = cbWake.isChecked();
                         boolean icsChanged = !newIcs.equals(icsUrl);
 
                         refreshMin = newMin;
                         icsUrl = newIcs;
                         flashClean = newClean;
+                        autoWakeWifi = newWake;
                         prefs.edit()
                                 .putInt(K_REFRESH, refreshMin)
                                 .putString(K_ICS, icsUrl)
                                 .putBoolean(K_CLEAN, flashClean)
+                                .putBoolean(K_AUTO_WAKE_WIFI, autoWakeWifi)
                                 .apply();
 
                         state.eventsConfigured = icsUrl.length() > 0;

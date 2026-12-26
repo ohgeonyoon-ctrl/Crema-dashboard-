@@ -173,7 +173,7 @@ public final class Net {
     }
 
     private static String defaultUserAgent() {
-        return "CremaDashboard/2.0 (Android " + android.os.Build.VERSION.RELEASE + ")";
+        return "CremaDashboard/2.1 (Android " + android.os.Build.VERSION.RELEASE + ")";
     }
 
     private static HttpResult getOnce(String urlStr, boolean insecure, String userAgent, String referer) throws IOException {
@@ -236,10 +236,39 @@ public final class Net {
         return new String(bos.toByteArray(), "UTF-8");
     }
 
+    /**
+     * True when the exception (or any of its causes) says the host/network is unreachable —
+     * e.g. UnknownHostException "Unable to resolve host" when Wi-Fi is off or DNS fails.
+     */
+    public static boolean isOffline(Throwable t) {
+        Throwable c = t;
+        for (int i = 0; c != null && i < 8; i++) {
+            String name = c.getClass().getSimpleName();
+            if (name.contains("UnknownHost")) {
+                return true;
+            }
+            String msg = c.getMessage();
+            if (msg != null) {
+                String m = msg.toLowerCase(Locale.US);
+                if (m.contains("unable to resolve host")
+                        || m.contains("no address associated with hostname")
+                        || m.contains("network is unreachable")
+                        || m.contains("unknownhost")) {
+                    return true;
+                }
+            }
+            c = c.getCause();
+        }
+        return false;
+    }
+
     /** Translates a network exception into a short Korean label. */
     public static String shortError(Throwable t) {
         if (t == null) {
             return "오류";
+        }
+        if (isOffline(t)) {
+            return "오프라인";
         }
         String name = t.getClass().getSimpleName();
         if (name.contains("SSL") || name.contains("Certificate") || name.contains("CertPath")) {
@@ -247,9 +276,6 @@ public final class Net {
         }
         if (name.contains("Timeout")) {
             return "시간초과";
-        }
-        if (name.contains("UnknownHost")) {
-            return "인터넷 없음";
         }
         if (name.contains("Connect")) {
             return "연결 실패";

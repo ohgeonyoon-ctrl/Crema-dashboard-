@@ -26,6 +26,10 @@ import java.util.Set;
  *
  * v2.0: two pages (0 = 날씨·지표, 1 = 일정·할 일), 7-day forecast, market quotes,
  * interactive to-do checklist, D-Day board, top-bar 나가기 button.
+ *
+ * v2.1: Page 1 adds a monthly calendar (month grid, today inverted, event days underlined)
+ * side by side with a compact 오늘 일정 card and a compact 할 일 card; top bar shows an
+ * inverted [Wi-Fi 꺼짐] badge + warm footer status when offline / waking Wi-Fi.
  */
 public class DashboardView extends View {
 
@@ -72,6 +76,8 @@ public class DashboardView extends View {
     private int batteryPct = -1;
     private boolean charging = false;
     private String netName = "—";
+    private boolean offline = false;
+    private String wakeStatus = "";
     private boolean flashing = false;
 
     // top-bar hit areas (shared by both pages)
@@ -158,6 +164,16 @@ public class DashboardView extends View {
 
     public void setNetName(String name) {
         this.netName = name == null ? "—" : name;
+    }
+
+    /** v2.1: true when there is no network — draws the inverted [Wi-Fi 꺼짐] badge and offline footer. */
+    public void setOffline(boolean off) {
+        this.offline = off;
+    }
+
+    /** v2.1: short Wi-Fi wake status shown in the footer ("Wi-Fi 깨우는 중…" / failure text / ""). */
+    public void setWakeStatus(String status) {
+        this.wakeStatus = status == null ? "" : status;
     }
 
     /** Brief full-screen black→white blink to clear E-Ink ghosting, then redraw. */
@@ -456,7 +472,7 @@ public class DashboardView extends View {
     private String weatherSubtitle() {
         String w = state.weatherAt > 0 ? TimeU.hhmm(state.weatherAt) : "--:--";
         String m = state.marketsAt > 0 ? TimeU.hhmm(state.marketsAt) : "--:--";
-        return "날씨 " + w + " · 증시 " + m + " · " + netName;
+        return "날씨 " + w + " · 증시 " + m + (offline ? "" : " · " + netName);
     }
 
     private String plannerSubtitle() {
@@ -468,12 +484,26 @@ public class DashboardView extends View {
         } else {
             s = "일정 불러오는 중";
         }
-        return s + " · " + netName;
+        return s + (offline ? "" : " · " + netName);
     }
 
     private void drawTopBar(Canvas c, String title, String subtitle, String toggleLabel) {
         text(c, title, 32, 50, 28, TF_SANS_B, BLACK, Paint.Align.LEFT);
         text(c, ellipsize(subtitle, 18, TF_SANS, 620), 32, 80, 18, TF_SANS, BLACK, Paint.Align.LEFT);
+
+        // v2.1: unmistakable inverted black badge next to the page title while offline / Wi-Fi off
+        if (offline) {
+            String badge = "Wi-Fi 꺼짐";
+            float bw = textWidth(badge, 18, TF_SANS_B) + 30f;
+            float bl = 32f + textWidth(title, 28, TF_SANS_B) + 16f;
+            float bt = 23f;
+            float bb = 59f;
+            pFill.setColor(BLACK);
+            pFill.setStyle(Paint.Style.FILL);
+            pFill.setAntiAlias(true);
+            c.drawRoundRect(new RectF(bl, bt, bl + bw, bb), 10f, 10f, pFill);
+            text(c, badge, bl + bw / 2f, (bt + bb) / 2f + 18f * 0.36f, 18, TF_SANS_B, WHITE, Paint.Align.CENTER);
+        }
 
         float y1 = 22f, y2 = 78f;
         float right = 1424f;
@@ -1054,8 +1084,9 @@ public class DashboardView extends View {
         drawWeatherSummary1(c);
         drawDDay(c);
 
-        // ---- Right column ----
+        // ---- Right column (v2.1): compact 오늘 일정 on top; monthly calendar + 할 일 side by side below ----
         drawTodayCard(c);
+        drawMonthCalendar(c);
         drawTodoCard(c);
     }
 
@@ -1134,33 +1165,36 @@ public class DashboardView extends View {
             return;
         }
 
+        // v2.1: compact 6-row board that fills the card cleanly
         float rowsTop = 472f;
-        float rowH = 56f;
+        float rowH = 82f;
         float pillR = r - 14f;
-        float pillL = pillR - 72f;
-        int max = Math.min(9, upcoming.size());
+        float pillL = pillR - 76f;
+        int max = Math.min(6, upcoming.size());
         for (int i = 0; i < max; i++) {
             DashboardState.CalEvent e = upcoming.get(i);
             float top = rowsTop + i * rowH;
+            float cy = top + rowH / 2f;
             if (i > 0) {
                 hline(c, l + 16, r - 16, top, 1, GRAY);
             }
-            text(c, TimeU.shortDate(e.start), l + 16, top + 35, 16, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, TimeU.shortDate(e.start), l + 16, cy + 6, 17, TF_SANS, BLACK, Paint.Align.LEFT);
             float titleX = l + 132;
             float titleMax = pillL - 10 - titleX;
-            text(c, ellipsize(e.title, 19, TF_SANS_B, titleMax), titleX, top + 36, 19, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            text(c, ellipsize(e.title, 20, TF_SANS_B, titleMax), titleX, cy + 7, 20, TF_SANS_B, BLACK, Paint.Align.LEFT);
 
             int diff = TimeU.dayDiff(nowMs, e.start);
             String dd = diff <= 0 ? "D-DAY" : ("D-" + diff);
-            pill(c, pillL, top + 12, pillR, top + 44, dd, 16, 2.5f);
+            pill(c, pillL, cy - 18, pillR, cy + 18, dd, 16, 2.5f);
         }
         if (upcoming.size() > max) {
-            text(c, "+" + (upcoming.size() - max) + "건 더", l + 16, 992, 13, TF_SANS, BLACK, Paint.Align.RIGHT);
+            text(c, "+" + (upcoming.size() - max) + "건 더", r - 16, 990, 13, TF_SANS, BLACK, Paint.Align.RIGHT);
         }
     }
 
     private void drawTodayCard(Canvas c) {
-        float l = 558, t = 104, r = 1424, b = 520;
+        // v2.1: compressed height (104..372) so the monthly calendar + 할 일 fit side by side below
+        float l = 558, t = 104, r = 1424, b = 372;
         strokeRect(c, l, t, r, b, 3, BLACK);
 
         List<DashboardState.CalEvent> today = new ArrayList<DashboardState.CalEvent>();
@@ -1172,7 +1206,7 @@ public class DashboardView extends View {
             }
         }
 
-        text(c, "오늘 일정", l + 14, 140, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        text(c, "오늘 일정", l + 14, 138, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
         float tw = textWidth("오늘 일정", 23, TF_SANS_B);
         if (state.eventsConfigured) {
             pill(c, l + 14 + tw + 10, 117, l + 14 + tw + 10 + 54, 145, today.size() + "건", 15, 2f);
@@ -1181,18 +1215,18 @@ public class DashboardView extends View {
         hline(c, l + 14, r - 14, 152, 2, BLACK);
 
         if (!state.eventsConfigured) {
-            text(c, "Google Calendar 일정 미연결", l + 16, 206, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
-            text(c, "상단 [설정] → Google Calendar 비공개 iCal 주소(.ics)를", l + 16, 246, 18, TF_SANS, BLACK, Paint.Align.LEFT);
-            text(c, "붙여넣고 저장하면 오늘 일정이 시간순으로 표시됩니다.", l + 16, 276, 18, TF_SANS, BLACK, Paint.Align.LEFT);
-            text(c, "설정 → 내 캘린더 → iCal 비공개 주소 복사", l + 16, 312, 16, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "Google Calendar 일정 미연결", l + 16, 202, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            text(c, "상단 [설정] → Google Calendar 비공개 iCal 주소(.ics)를", l + 16, 238, 17, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "붙여넣고 저장하면 오늘 일정이 시간순으로 표시됩니다.", l + 16, 266, 17, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "설정 → 내 캘린더 → iCal 비공개 주소 복사", l + 16, 300, 15, TF_SANS, BLACK, Paint.Align.LEFT);
             return;
         }
 
         if (today.isEmpty()) {
-            text(c, "오늘은 등록된 일정이 없습니다.", l + 16, 212, 20, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "오늘은 등록된 일정이 없습니다.", l + 16, 204, 20, TF_SANS, BLACK, Paint.Align.LEFT);
             if (state.eventsError != null && state.eventsError.length() > 0) {
                 text(c, ellipsize("일정 오류: " + state.eventsError, 14, TF_SANS, r - l - 30),
-                        l + 14, b - 14, 14, TF_SANS, BLACK, Paint.Align.LEFT);
+                        l + 14, b - 12, 14, TF_SANS, BLACK, Paint.Align.LEFT);
             }
             return;
         }
@@ -1206,9 +1240,9 @@ public class DashboardView extends View {
             }
         }
 
-        float rowsTop = 160f;
-        float rowH = 54f;
-        int max = Math.min(6, today.size());
+        float rowsTop = 158f;
+        float rowH = 46f;
+        int max = Math.min(4, today.size());
         for (int i = 0; i < max; i++) {
             DashboardState.CalEvent e = today.get(i);
             float top = rowsTop + i * rowH;
@@ -1223,30 +1257,121 @@ public class DashboardView extends View {
             } else {
                 timeStr = TimeU.hhmm(e.start);
             }
-            text(c, timeStr, l + 16, top + 35, 19, TF_MONO_B, BLACK, Paint.Align.LEFT);
+            text(c, timeStr, l + 16, top + 31, 18, TF_MONO_B, BLACK, Paint.Align.LEFT);
 
             boolean isNext = (i == nextIdx);
             float pillL = r - 112, pillR = r - 14;
             float titleX = l + 190;
             float titleMax = (isNext ? pillL : r - 14) - 10 - titleX;
-            text(c, ellipsize(e.title, 22, TF_SANS_B, titleMax), titleX, top + 36, 22, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            text(c, ellipsize(e.title, 21, TF_SANS_B, titleMax), titleX, top + 32, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
 
             if (isNext) {
-                pill(c, pillL, top + 11, pillR, top + 43, "다음 일정", 15, 2.5f);
+                pill(c, pillL, top + 7, pillR, top + 39, "다음 일정", 15, 2.5f);
             }
         }
         if (today.size() > max) {
-            text(c, "+" + (today.size() - max) + "건 더 있음", r - 16, b - 14, 15, TF_SANS, BLACK, Paint.Align.RIGHT);
+            text(c, "+" + (today.size() - max) + "건 더 있음", r - 16, 366, 13, TF_SANS, BLACK, Paint.Align.RIGHT);
         }
         if (state.eventsError != null && state.eventsError.length() > 0) {
-            text(c, ellipsize("일정 오류: " + state.eventsError, 13, TF_SANS, 420),
-                    l + 14, b - 12, 13, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, ellipsize("일정 오류: " + state.eventsError, 12, TF_SANS, 520),
+                    l + 14, 366, 12, TF_SANS, BLACK, Paint.Align.LEFT);
         }
+    }
+
+    /** Days (1-based) of the given month that have at least one calendar event. */
+    private Set<Integer> monthEventDays(int year, int month0) {
+        Set<Integer> days = new HashSet<Integer>();
+        for (DashboardState.CalEvent e : state.events) {
+            long s = TimeU.startOfDay(e.start);
+            long lastMs = e.end > e.start ? e.end - 1 : e.start;
+            long last = TimeU.startOfDay(lastMs);
+            int guard = 0;
+            while (s <= last && guard++ < 62) {
+                Calendar d = TimeU.cal(s);
+                if (d.get(Calendar.YEAR) == year && d.get(Calendar.MONTH) == month0) {
+                    days.add(Integer.valueOf(d.get(Calendar.DAY_OF_MONTH)));
+                }
+                s += 86400000L; // KST has no DST
+            }
+        }
+        return days;
+    }
+
+    /** v2.1: monthly mini calendar — Sun..Sat, today inverted black badge, .ics event days underlined. */
+    private void drawMonthCalendar(Canvas c) {
+        float l = 558, t = 384, r = 970, b = 1000;
+        strokeRect(c, l, t, r, b, 3, BLACK);
+
+        Calendar now = TimeU.cal(nowMs);
+        int year = now.get(Calendar.YEAR);
+        int month = now.get(Calendar.MONTH);
+        int daysInMonth = now.getActualMaximum(Calendar.DAY_OF_MONTH);
+        int today = now.get(Calendar.DAY_OF_MONTH);
+
+        // crisp black header bar (the v1 signature)
+        fillRect(c, l + 2, t + 2, r - 2, t + 46, BLACK);
+        text(c, year + "년 " + (month + 1) + "월", l + 14, t + 33, 23, TF_SANS_B, WHITE, Paint.Align.LEFT);
+        String monEn = TimeU.format("MMM yyyy", nowMs).toUpperCase(Locale.US);
+        text(c, monEn, r - 12, t + 31, 15, TF_MONO_B, WHITE, Paint.Align.RIGHT);
+
+        float colW = (r - l) / 7f;
+        float headBase = t + 46 + 24;
+        for (int i = 0; i < 7; i++) {
+            text(c, TimeU.WEEKDAYS[i], l + colW * (i + 0.5f), headBase, 18, TF_SANS_B, BLACK, Paint.Align.CENTER);
+        }
+        hline(c, l + 1, r - 1, t + 46 + 31, 2, BLACK);
+
+        Set<Integer> eventDays = monthEventDays(year, month);
+
+        Calendar first = (Calendar) now.clone();
+        first.set(Calendar.DAY_OF_MONTH, 1);
+        int firstDow = first.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY;
+        int rows = (firstDow + daysInMonth + 6) / 7;
+
+        float gridTop = t + 46 + 33;
+        float gridBottom = b - 30;
+        float rowH = (gridBottom - gridTop) / rows;
+
+        // subtle light-gray week separators (safe on E-Ink)
+        for (int row = 1; row < rows; row++) {
+            hline(c, l + 10, r - 10, gridTop + row * rowH, 1, GRAY);
+        }
+
+        for (int d = 1; d <= daysInMonth; d++) {
+            int idx = firstDow + d - 1;
+            int col = idx % 7;
+            int row = idx / 7;
+            float cx = l + colW * (col + 0.5f);
+            float cyMid = gridTop + row * rowH + rowH / 2f;
+            boolean hasEv = eventDays.contains(Integer.valueOf(d));
+            if (d == today) {
+                float hw = 22f, hh = 19f;
+                pFill.setColor(BLACK);
+                pFill.setStyle(Paint.Style.FILL);
+                pFill.setAntiAlias(true);
+                c.drawRoundRect(new RectF(cx - hw, cyMid - hh, cx + hw, cyMid + hh), 11f, 11f, pFill);
+                text(c, String.valueOf(d), cx, cyMid + 8f, 24, TF_MONO_B, WHITE, Paint.Align.CENTER);
+                if (hasEv) {
+                    hline(c, cx - 11f, cx + 11f, cyMid + 15f, 2.5f, WHITE);
+                }
+            } else {
+                text(c, String.valueOf(d), cx, cyMid + 8f, 24, TF_MONO_B, BLACK, Paint.Align.CENTER);
+                if (hasEv) {
+                    hline(c, cx - 12f, cx + 12f, cyMid + 18f, 2.5f, BLACK);
+                }
+            }
+        }
+
+        String legend = state.eventsConfigured
+                ? "밑줄 = 일정 있는 날 · 검정 = 오늘"
+                : "Google Calendar 일정 미연결";
+        text(c, legend, (l + r) / 2f, b - 12, 13, TF_SANS, BLACK, Paint.Align.CENTER);
     }
 
     private void drawTodoCard(Canvas c) {
         todoHits.clear();
-        float l = 558, t = 532, r = 1424, b = 1000;
+        // v2.1: right sub-card (980..1424) side by side with the monthly calendar
+        float l = 980, t = 384, r = 1424, b = 1000;
         strokeRect(c, l, t, r, b, 3, BLACK);
 
         int done = 0;
@@ -1256,26 +1381,25 @@ public class DashboardView extends View {
             }
         }
 
-        text(c, "할 일", l + 14, 566, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        text(c, "할 일", l + 14, t + 34, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
         float tw = textWidth("할 일", 23, TF_SANS_B);
-        text(c, "(" + done + "/" + todos.size() + ")", l + 14 + tw + 12, 566, 19, TF_MONO_B, BLACK, Paint.Align.LEFT);
+        text(c, "(" + done + "/" + todos.size() + ")", l + 14 + tw + 10, t + 34, 18, TF_MONO_B, BLACK, Paint.Align.LEFT);
 
-        rectAddTodo = new RectF(r - 104, 540, r - 14, 578);
+        rectAddTodo = new RectF(r - 108, t + 10, r - 14, t + 50);
         drawButton(c, rectAddTodo, "+ 추가", false, 17);
-        text(c, "탭=완료 · 길게/×=삭제", rectAddTodo.left - 12, 566, 13, TF_SANS, BLACK, Paint.Align.RIGHT);
-        hline(c, l + 14, r - 14, 590, 2, BLACK);
+        hline(c, l + 14, r - 14, t + 60, 2, BLACK);
 
         if (todos.isEmpty()) {
-            rectEmptyAdd = new RectF(l + 6, 594, r - 6, b - 6);
-            text(c, "오른쪽 위 [+ 추가]를 눌러", l + 22, 656, 20, TF_SANS, BLACK, Paint.Align.LEFT);
-            text(c, "할 일을 적어 보세요.", l + 22, 690, 20, TF_SANS, BLACK, Paint.Align.LEFT);
+            rectEmptyAdd = new RectF(l + 4, t + 64, r - 4, b - 4);
+            text(c, "오른쪽 위 [+ 추가]를 눌러", l + 20, t + 130, 19, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "할 일을 적어 보세요.", l + 20, t + 160, 19, TF_SANS, BLACK, Paint.Align.LEFT);
             return;
         }
         rectEmptyAdd = null;
 
-        float rowsTop = 598f;
-        float rowH = 54f;
-        int max = Math.min(7, todos.size());
+        float rowsTop = t + 64;
+        float rowH = 62f;
+        int max = Math.min(8, todos.size());
         for (int i = 0; i < max; i++) {
             DashboardState.TodoItem td = todos.get(i);
             float top = rowsTop + i * rowH;
@@ -1283,17 +1407,17 @@ public class DashboardView extends View {
                 hline(c, l + 14, r - 14, top, 1, GRAY);
             }
 
-            // checkbox
-            float bx1 = l + 18, by1 = top + 13, bx2 = bx1 + 26, by2 = by1 + 26;
+            // checkbox (28x28)
+            float bx1 = l + 16, by1 = top + 17, bx2 = bx1 + 28, by2 = by1 + 28;
             if (td.done) {
                 fillRect(c, bx1, by1, bx2, by2, BLACK);
                 Path chk = new Path();
-                chk.moveTo(bx1 + 6, by1 + 13);
-                chk.lineTo(bx1 + 11, by1 + 19);
-                chk.lineTo(bx1 + 20, by1 + 7);
+                chk.moveTo(bx1 + 6, by1 + 14);
+                chk.lineTo(bx1 + 12, by1 + 20);
+                chk.lineTo(bx1 + 22, by1 + 8);
                 pStroke.setColor(WHITE);
                 pStroke.setStyle(Paint.Style.STROKE);
-                pStroke.setStrokeWidth(3f);
+                pStroke.setStrokeWidth(3.2f);
                 pStroke.setStrokeCap(Paint.Cap.ROUND);
                 pStroke.setStrokeJoin(Paint.Join.ROUND);
                 pStroke.setAntiAlias(true);
@@ -1305,17 +1429,17 @@ public class DashboardView extends View {
             }
 
             // text
-            float textX = l + 58;
-            float delLeft = r - 70;
-            String shown = ellipsize(td.text, 21, TF_SANS_B, delLeft - 8 - textX);
+            float textX = l + 56;
+            float delLeft = r - 56;
+            String shown = ellipsize(td.text, 20, TF_SANS_B, delLeft - 8 - textX);
             if (td.done) {
-                textStrike(c, shown, textX, top + 35, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
+                textStrike(c, shown, textX, top + 38, 20, TF_SANS_B, BLACK, Paint.Align.LEFT);
             } else {
-                text(c, shown, textX, top + 35, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
+                text(c, shown, textX, top + 38, 20, TF_SANS_B, BLACK, Paint.Align.LEFT);
             }
 
             // small × delete button on the right
-            float cx = r - 34, cy = top + 27;
+            float cx = r - 30, cy = top + 31;
             pStroke.setColor(BLACK);
             pStroke.setStyle(Paint.Style.STROKE);
             pStroke.setStrokeWidth(2.5f);
@@ -1326,12 +1450,13 @@ public class DashboardView extends View {
 
             TodoHit h = new TodoHit();
             h.id = td.id;
-            h.row = new RectF(l + 6, top, delLeft - 8, top + rowH);
-            h.del = new RectF(delLeft - 8, top + 2, r - 8, top + rowH - 2);
+            h.row = new RectF(l + 6, top, delLeft - 2, top + rowH);
+            h.del = new RectF(delLeft - 2, top + 3, r - 8, top + rowH - 3);
             todoHits.add(h);
         }
+        text(c, "탭=완료 · ×=삭제 · 기기에 자동 저장", l + 14, 988, 12, TF_SANS, BLACK, Paint.Align.LEFT);
         if (todos.size() > max) {
-            text(c, "… 앞으로 " + (todos.size() - max) + "개 더 있음", l + 16, b - 12, 13, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "… 앞으로 " + (todos.size() - max) + "개 더 있음", r - 14, 988, 12, TF_SANS, BLACK, Paint.Align.RIGHT);
         }
     }
 
@@ -1343,14 +1468,17 @@ public class DashboardView extends View {
         hline(c, 24, 1424, 1014, 2, BLACK);
 
         String status;
-        if (state.lastError != null && state.lastError.length() > 0) {
+        if (offline) {
+            // v2.1: unmistakable Korean offline / Wi-Fi wake status
+            status = (wakeStatus != null && wakeStatus.length() > 0) ? wakeStatus : "Wi-Fi 꺼짐 — 연결하면 자동 갱신";
+        } else if (state.lastError != null && state.lastError.length() > 0) {
             status = "! " + state.lastError;
         } else if (state.httpFallback) {
             status = "날씨: HTTP 대체 연결 사용 중";
         } else {
             status = "정상 수신";
         }
-        text(c, ellipsize(status, 15, TF_SANS, 430), 28, 1040, 15, TF_SANS, BLACK, Paint.Align.LEFT);
+        text(c, ellipsize(status, 15, TF_SANS, 430), 28, 1040, 15, offline ? TF_SANS_B : TF_SANS, BLACK, Paint.Align.LEFT);
 
         String center;
         if (page == PAGE_PLANNER) {

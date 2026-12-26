@@ -72,6 +72,17 @@ public final class TimeU {
         return c.getTimeInMillis();
     }
 
+    /** Midnight KST on the 1st of the month that contains ms (used for the v2.1 monthly calendar window). */
+    public static long startOfMonth(long ms) {
+        Calendar c = cal(ms);
+        c.set(Calendar.DAY_OF_MONTH, 1);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
     /** Days from the start of day(now) to start of day(target): 0 = today, 1 = tomorrow. */
     public static int dayDiff(long nowMs, long targetMs) {
         long a = startOfDay(nowMs);
