@@ -6,7 +6,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Open-Meteo forecast + air quality parsers (free, no API key). Location: 부산진구. */
+/** Open-Meteo forecast (hourly + 7-day daily) + air quality parsers (free, no API key). Location: 부산진구. */
 public final class OpenMeteo {
 
     public static final double LAT = 35.1629;
@@ -16,9 +16,10 @@ public final class OpenMeteo {
             "https://api.open-meteo.com/v1/forecast?latitude=" + LAT + "&longitude=" + LON
                     + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,"
                     + "wind_speed_10m,wind_direction_10m,is_day"
-                    + "&hourly=temperature_2m,precipitation_probability"
-                    + "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,weather_code"
-                    + "&timezone=Asia%2FSeoul&forecast_days=2&wind_speed_unit=kmh";
+                    + "&hourly=temperature_2m,precipitation_probability,weather_code,is_day"
+                    + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
+                    + "sunrise,sunset"
+                    + "&timezone=Asia%2FSeoul&forecast_days=8&wind_speed_unit=kmh";
 
     public static final String AIR_URL =
             "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + LAT + "&longitude=" + LON
@@ -58,6 +59,24 @@ public final class OpenMeteo {
             if (ss != null && ss.length() > 0) {
                 st.sunset = clockPart(ss.optString(0, ""));
             }
+
+            // 7-day forecast: today + next 6 days
+            List<DashboardState.DayPoint> days = new ArrayList<DashboardState.DayPoint>();
+            JSONArray dtime = daily.optJSONArray("time");
+            JSONArray dcode = daily.optJSONArray("weather_code");
+            JSONArray dpr = daily.optJSONArray("precipitation_probability_max");
+            if (dtime != null) {
+                for (int i = 0; i < dtime.length() && days.size() < 7; i++) {
+                    DashboardState.DayPoint p = new DashboardState.DayPoint();
+                    p.date = dtime.optString(i, "");
+                    p.code = dcode != null ? dcode.optInt(i, -1) : -1;
+                    p.tmin = mn != null ? mn.optDouble(i, Double.NaN) : Double.NaN;
+                    p.tmax = mx != null ? mx.optDouble(i, Double.NaN) : Double.NaN;
+                    p.precip = dpr != null ? dpr.optInt(i, 0) : 0;
+                    days.add(p);
+                }
+            }
+            st.days = days;
         }
 
         // Hourly: sample every 3 hours (03:00, 06:00, ...) starting at the next slot.
@@ -67,6 +86,8 @@ public final class OpenMeteo {
             JSONArray times = hourly.optJSONArray("time");
             JSONArray temps = hourly.optJSONArray("temperature_2m");
             JSONArray precs = hourly.optJSONArray("precipitation_probability");
+            JSONArray codes = hourly.optJSONArray("weather_code");
+            JSONArray isDays = hourly.optJSONArray("is_day");
             if (times != null && temps != null) {
                 String curTime = cur.optString("time", "");
                 String curHour = curTime.length() >= 13 ? curTime.substring(0, 13) + ":00" : curTime;
@@ -96,6 +117,8 @@ public final class OpenMeteo {
                     p.time = times.optString(i, "");
                     p.temp = temps.optDouble(i, Double.NaN);
                     p.precip = precs != null ? precs.optInt(i, 0) : 0;
+                    p.code = codes != null ? codes.optInt(i, st.code) : st.code;
+                    p.isDay = isDays != null ? isDays.optInt(i, st.isDay) : st.isDay;
                     if (!Double.isNaN(p.temp)) {
                         pts.add(p);
                     }

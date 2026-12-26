@@ -12,10 +12,8 @@ import android.text.TextUtils;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -24,7 +22,10 @@ import java.util.Set;
 /**
  * The whole dashboard is one custom View, drawn in a 1448x1072 design space
  * (Crema Carta Plus landscape, 300 ppi Carta HD panel) and scaled to fit.
- * Black & white only — no gray fills, no animations — so it stays crisp on E-Ink.
+ * Black & white only — crisp gray strokes only where safe — no animations — so it stays crisp on E-Ink.
+ *
+ * v2.0: two pages (0 = 날씨·지표, 1 = 일정·할 일), 7-day forecast, market quotes,
+ * interactive to-do checklist, D-Day board, top-bar 나가기 button.
  */
 public class DashboardView extends View {
 
@@ -32,20 +33,28 @@ public class DashboardView extends View {
         void onRefreshRequested();
         void onSettingsRequested();
         void onKeepScreenToggled();
+        void onPageToggleRequested();
+        void onExitRequested();
+        void onTodoAddRequested();
+        void onTodoToggleRequested(long id);
+        void onTodoDeleteRequested(long id);
     }
+
+    public static final int PAGE_WEATHER = 0;
+    public static final int PAGE_PLANNER = 1;
 
     private static final float DW = 1448f;
     private static final float DH = 1072f;
 
     private static final int BLACK = 0xFF000000;
     private static final int WHITE = 0xFFFFFFFF;
+    private static final int GRAY = 0xFF9A9A9A;
 
     private static final Typeface TF_SANS = Typeface.create("sans-serif", Typeface.NORMAL);
     private static final Typeface TF_SANS_B = Typeface.create("sans-serif", Typeface.BOLD);
     private static final Typeface TF_MONO = Typeface.create("monospace", Typeface.NORMAL);
     private static final Typeface TF_MONO_B = Typeface.create("monospace", Typeface.BOLD);
     private static final Typeface TF_SERIF_B = Typeface.create("serif", Typeface.BOLD);
-    private static final Typeface TF_SERIF = Typeface.create("serif", Typeface.NORMAL);
 
     private final Paint pFill = new Paint();
     private final Paint pStroke = new Paint();
@@ -53,7 +62,9 @@ public class DashboardView extends View {
 
     private Listener listener;
     private DashboardState state = new DashboardState();
+    private List<DashboardState.TodoItem> todos = new ArrayList<DashboardState.TodoItem>();
 
+    private int page = PAGE_WEATHER;
     private long nowMs = System.currentTimeMillis();
     private long nextRefreshMs = 0L;
     private boolean screenOn = true;
@@ -63,9 +74,37 @@ public class DashboardView extends View {
     private String netName = "—";
     private boolean flashing = false;
 
-    private RectF rectRefresh;
+    // top-bar hit areas (shared by both pages)
+    private RectF rectExit;
     private RectF rectSettings;
+    private RectF rectRefresh;
+    private RectF rectPageToggle;
     private RectF rectScreen;
+    // page-1 hit areas
+    private RectF rectAddTodo;
+    private RectF rectEmptyAdd;
+    private final List<TodoHit> todoHits = new ArrayList<TodoHit>();
+
+    private static final class TodoHit {
+        long id;
+        RectF row;
+        RectF del;
+    }
+
+    // long-press (hold a to-do row to delete)
+    private long downTodoId = -1L;
+    private boolean longPressFired = false;
+    private final Runnable longPressRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (downTodoId > 0 && listener != null) {
+                longPressFired = true;
+                long id = downTodoId;
+                downTodoId = -1L;
+                listener.onTodoDeleteRequested(id);
+            }
+        }
+    };
 
     public DashboardView(Context context) {
         super(context);
@@ -89,6 +128,14 @@ public class DashboardView extends View {
         if (s != null) {
             this.state = s;
         }
+    }
+
+    public void setTodos(List<DashboardState.TodoItem> list) {
+        this.todos = list == null ? new ArrayList<DashboardState.TodoItem>() : list;
+    }
+
+    public void setPage(int page) {
+        this.page = (page == PAGE_PLANNER) ? PAGE_PLANNER : PAGE_WEATHER;
     }
 
     public void setNow(long now, long nextRefreshAt) {
@@ -152,26 +199,95 @@ public class DashboardView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_UP && listener != null) {
-            float scale = Math.min(getWidth() / DW, getHeight() / DH);
-            float ox = (getWidth() - DW * scale) / 2f;
-            float oy = (getHeight() - DH * scale) / 2f;
-            float x = (event.getX() - ox) / scale;
-            float y = (event.getY() - oy) / scale;
-            if (rectScreen != null && rectScreen.contains(x, y)) {
+        float scale = Math.min(getWidth() / DW, getHeight() / DH);
+        float ox = (getWidth() - DW * scale) / 2f;
+        float oy = (getHeight() - DH * scale) / 2f;
+        float x = (event.getX() - ox) / scale;
+        float y = (event.getY() - oy) / scale;
+
+        if (action == MotionEvent.ACTION_DOWN) {
+            // Start long-press timer only on a to-do row (page 1).
+            downTodoId = -1L;
+            longPressFired = false;
+            if (page == PAGE_PLANNER) {
+                for (TodoHit hit : todoHits) {
+                    if (hit.row != null && hit.row.contains(x, y)) {
+                        downTodoId = hit.id;
+                        postDelayed(longPressRunnable, 550L);
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            removeCallbacks(longPressRunnable);
+            downTodoId = -1L;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            removeCallbacks(longPressRunnable);
+            if (longPressFired) {
+                longPressFired = false;
+                downTodoId = -1L;
+                return true;
+            }
+            downTodoId = -1L;
+            if (listener == null) {
+                return true;
+            }
+            if (hit(rectPageToggle, x, y)) {
+                listener.onPageToggleRequested();
+                return true;
+            }
+            if (hit(rectScreen, x, y)) {
                 listener.onKeepScreenToggled();
                 return true;
             }
-            if (rectRefresh != null && rectRefresh.contains(x, y)) {
+            if (hit(rectRefresh, x, y)) {
                 listener.onRefreshRequested();
                 return true;
             }
-            if (rectSettings != null && rectSettings.contains(x, y)) {
+            if (hit(rectSettings, x, y)) {
                 listener.onSettingsRequested();
                 return true;
             }
+            if (hit(rectExit, x, y)) {
+                listener.onExitRequested();
+                return true;
+            }
+            if (page == PAGE_PLANNER) {
+                if (hit(rectAddTodo, x, y)) {
+                    listener.onTodoAddRequested();
+                    return true;
+                }
+                for (TodoHit t : todoHits) {
+                    if (t.del != null && t.del.contains(x, y)) {
+                        listener.onTodoDeleteRequested(t.id);
+                        return true;
+                    }
+                }
+                for (TodoHit t : todoHits) {
+                    if (t.row != null && t.row.contains(x, y)) {
+                        listener.onTodoToggleRequested(t.id);
+                        return true;
+                    }
+                }
+                if (todos.isEmpty() && rectEmptyAdd != null && rectEmptyAdd.contains(x, y)) {
+                    listener.onTodoAddRequested();
+                    return true;
+                }
+            }
         }
         return true;
+    }
+
+    /** Slightly generous hit test for E-Ink touch screens. */
+    private static boolean hit(RectF r, float x, float y) {
+        if (r == null) {
+            return false;
+        }
+        return x >= r.left - 5f && x <= r.right + 5f && y >= r.top - 5f && y <= r.bottom + 5f;
     }
 
     // ------------------------------------------------------------------
@@ -195,8 +311,8 @@ public class DashboardView extends View {
         c.drawRect(l, t, r, b, pStroke);
     }
 
-    private void hline(Canvas c, float x1, float x2, float y, float w) {
-        pStroke.setColor(BLACK);
+    private void hline(Canvas c, float x1, float x2, float y, float w, int color) {
+        pStroke.setColor(color);
         pStroke.setStyle(Paint.Style.STROKE);
         pStroke.setStrokeWidth(w);
         pStroke.setAntiAlias(false);
@@ -204,8 +320,8 @@ public class DashboardView extends View {
         c.drawLine(x1, y, x2, y, pStroke);
     }
 
-    private void vline(Canvas c, float x, float y1, float y2, float w) {
-        pStroke.setColor(BLACK);
+    private void vline(Canvas c, float x, float y1, float y2, float w, int color) {
+        pStroke.setColor(color);
         pStroke.setStyle(Paint.Style.STROKE);
         pStroke.setStrokeWidth(w);
         pStroke.setAntiAlias(false);
@@ -235,7 +351,22 @@ public class DashboardView extends View {
         pText.setTypeface(tf);
         pText.setTextAlign(align);
         pText.setStyle(Paint.Style.FILL);
+        pText.setStrikeThruText(false);
         c.drawText(s, x, baseline, pText);
+    }
+
+    private void textStrike(Canvas c, String s, float x, float baseline, float size, Typeface tf, int color, Paint.Align align) {
+        if (s == null) {
+            return;
+        }
+        pText.setColor(color);
+        pText.setTextSize(size);
+        pText.setTypeface(tf);
+        pText.setTextAlign(align);
+        pText.setStyle(Paint.Style.FILL);
+        pText.setStrikeThruText(true);
+        c.drawText(s, x, baseline, pText);
+        pText.setStrikeThruText(false);
     }
 
     private float textWidth(String s, float size, Typeface tf) {
@@ -249,6 +380,9 @@ public class DashboardView extends View {
 
     private String ellipsize(String s, float size, Typeface tf, float maxW) {
         if (s == null) {
+            return "";
+        }
+        if (maxW <= 0) {
             return "";
         }
         if (textWidth(s, size, tf) <= maxW) {
@@ -279,126 +413,489 @@ public class DashboardView extends View {
         return String.format(Locale.US, "%,.2f원", v);
     }
 
+    private String fmtNum(double v, int decimals) {
+        if (Double.isNaN(v)) {
+            return "—";
+        }
+        return String.format(Locale.US, "%,." + decimals + "f", v);
+    }
+
+    private String fmtPct(double pct) {
+        if (Double.isNaN(pct)) {
+            return "";
+        }
+        return String.format(Locale.US, "(%+.2f%%)", pct);
+    }
+
+    private void pill(Canvas c, float l, float t, float r, float b, String label, float size, float strokeW) {
+        fillRect(c, l, t, r, b, WHITE);
+        pStroke.setColor(BLACK);
+        pStroke.setStyle(Paint.Style.STROKE);
+        pStroke.setStrokeWidth(strokeW);
+        pStroke.setAntiAlias(true);
+        c.drawRoundRect(new RectF(l, t, r, b), (b - t) / 2f, (b - t) / 2f, pStroke);
+        text(c, label, (l + r) / 2f, (t + b) / 2f + size * 0.36f, size, TF_SANS_B, BLACK, Paint.Align.CENTER);
+    }
+
     // ------------------------------------------------------------------
-    // Layout
+    // Root
     // ------------------------------------------------------------------
 
     private void drawAll(Canvas c) {
         strokeRect(c, 10, 10, DW - 10, DH - 10, 4, BLACK);
-        drawTopBar(c);
-        drawLeft(c);
-        vline(c, 546, 104, 1008, 2);
-        drawRight(c);
+        if (page == PAGE_PLANNER) {
+            drawTopBar(c, "일정 · 할 일", plannerSubtitle(), "날씨·지표");
+            drawPage1(c);
+        } else {
+            drawTopBar(c, "부산진구", weatherSubtitle(), "일정·할일");
+            drawPage0(c);
+        }
         drawFooter(c);
     }
 
-    private void drawTopBar(Canvas c) {
-        text(c, state.regionName, 32, 60, 30, TF_SANS_B, BLACK, Paint.Align.LEFT);
-        float rw = textWidth(state.regionName, 30, TF_SANS_B);
-        String upd = "최근 갱신: " + (state.lastOkMs > 0 ? TimeU.hhmm(state.lastOkMs) : "--:--") + " · " + netName;
-        text(c, upd, 32 + rw + 18, 58, 21, TF_SANS, BLACK, Paint.Align.LEFT);
-
-        float right = 1424;
-        float y1 = 28, y2 = 78;
-
-        rectSettings = new RectF(right - 84, y1, right, y2);
-        drawButton(c, rectSettings, "설정", false);
-        right -= 84 + 8;
-
-        rectRefresh = new RectF(right - 124, y1, right, y2);
-        drawButton(c, rectRefresh, refreshing ? "받는 중…" : "새로고침", false);
-        right -= 124 + 8;
-
-        rectScreen = new RectF(right - 166, y1, right, y2);
-        drawButton(c, rectScreen, screenOn ? "화면유지 ON" : "화면유지 OFF", screenOn);
-        right -= 166 + 8;
-
-        RectF br = new RectF(right - 158, y1, right, y2);
-        strokeRect(c, br.left, br.top, br.right, br.bottom, 3, BLACK);
-        String bat = batteryPct >= 0 ? ("배터리 " + batteryPct + "%" + (charging ? "+" : "")) : "배터리 --%";
-        text(c, bat, (br.left + br.right) / 2f, y1 + 32, 22, TF_SANS_B, BLACK, Paint.Align.CENTER);
-
-        hline(c, 24, 1424, 94, 3);
+    private String weatherSubtitle() {
+        String w = state.weatherAt > 0 ? TimeU.hhmm(state.weatherAt) : "--:--";
+        String m = state.marketsAt > 0 ? TimeU.hhmm(state.marketsAt) : "--:--";
+        return "날씨 " + w + " · 증시 " + m + " · " + netName;
     }
 
-    private void drawButton(Canvas c, RectF r, String label, boolean inverted) {
+    private String plannerSubtitle() {
+        String s;
+        if (!state.eventsConfigured) {
+            s = "Google Calendar .ics 미연결";
+        } else if (state.eventsAt > 0) {
+            s = "일정 " + TimeU.hhmm(state.eventsAt) + " 동기화";
+        } else {
+            s = "일정 불러오는 중";
+        }
+        return s + " · " + netName;
+    }
+
+    private void drawTopBar(Canvas c, String title, String subtitle, String toggleLabel) {
+        text(c, title, 32, 50, 28, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        text(c, ellipsize(subtitle, 18, TF_SANS, 620), 32, 80, 18, TF_SANS, BLACK, Paint.Align.LEFT);
+
+        float y1 = 22f, y2 = 78f;
+        float right = 1424f;
+
+        rectExit = new RectF(right - 88, y1, right, y2);
+        drawButton(c, rectExit, "나가기", false, 20);
+        right -= 88 + 6;
+
+        rectSettings = new RectF(right - 74, y1, right, y2);
+        drawButton(c, rectSettings, "설정", false, 20);
+        right -= 74 + 6;
+
+        rectRefresh = new RectF(right - 108, y1, right, y2);
+        drawButton(c, rectRefresh, refreshing ? "받는 중…" : "새로고침", false, 19);
+        right -= 108 + 6;
+
+        rectPageToggle = new RectF(right - 122, y1, right, y2);
+        drawButton(c, rectPageToggle, toggleLabel, false, 20);
+        right -= 122 + 6;
+
+        rectScreen = new RectF(right - 150, y1, right, y2);
+        drawButton(c, rectScreen, screenOn ? "화면유지 ON" : "화면유지 OFF", screenOn, 18);
+        right -= 150 + 6;
+
+        // Battery icon + "배터리 100%"
+        float batLeft = right - 176;
+        drawBattery(c, batLeft + 10, (y1 + y2) / 2f);
+        String bat = batteryPct >= 0 ? ("배터리 " + batteryPct + "%" + (charging ? "+" : "")) : "배터리 --%";
+        text(c, bat, batLeft + 48, y1 + 35, 18, TF_SANS_B, BLACK, Paint.Align.LEFT);
+
+        hline(c, 24, 1424, 94, 3, BLACK);
+    }
+
+    private void drawBattery(Canvas c, float x, float cy) {
+        strokeRect(c, x, cy - 8, x + 28, cy + 8, 2, BLACK);
+        fillRect(c, x + 28, cy - 4, x + 32, cy + 4, BLACK);
+        if (batteryPct > 0) {
+            int p = Math.min(100, batteryPct);
+            float w = Math.max(1f, 22f * p / 100f);
+            fillRect(c, x + 3, cy - 5, x + 3 + w, cy + 5, BLACK);
+        }
+    }
+
+    private void drawButton(Canvas c, RectF r, String label, boolean inverted, float fontSize) {
         if (inverted) {
             fillRect(c, r.left, r.top, r.right, r.bottom, BLACK);
-            text(c, label, (r.left + r.right) / 2f, r.top + 33, 22, TF_SANS_B, WHITE, Paint.Align.CENTER);
+            text(c, label, (r.left + r.right) / 2f, r.top + r.height() / 2f + fontSize * 0.36f,
+                    fontSize, TF_SANS_B, WHITE, Paint.Align.CENTER);
         } else {
             fillRect(c, r.left, r.top, r.right, r.bottom, WHITE);
             strokeRect(c, r.left, r.top, r.right, r.bottom, 3, BLACK);
-            text(c, label, (r.left + r.right) / 2f, r.top + 33, 22, TF_SANS_B, BLACK, Paint.Align.CENTER);
+            text(c, label, (r.left + r.right) / 2f, r.top + r.height() / 2f + fontSize * 0.36f,
+                    fontSize, TF_SANS_B, BLACK, Paint.Align.CENTER);
         }
     }
 
     // ------------------------------------------------------------------
-    // Left column: date, clock, weather, exchange rates
+    // PAGE 0 — 날씨 · 지표
     // ------------------------------------------------------------------
 
-    private void drawLeft(Canvas c) {
-        text(c, TimeU.koreanDate(nowMs), 30, 136, 30, TF_SERIF_B, BLACK, Paint.Align.LEFT);
-        text(c, TimeU.hhmm(nowMs), 26, 254, 122, TF_MONO_B, BLACK, Paint.Align.LEFT);
-        text(c, "일출 " + state.sunrise + "   ·   일몰 " + state.sunset, 30, 294, 23, TF_SANS, BLACK, Paint.Align.LEFT);
+    private void drawPage0(Canvas c) {
+        // ---- Left column ----
+        text(c, TimeU.koreanDate(nowMs), 30, 132, 28, TF_SERIF_B, BLACK, Paint.Align.LEFT);
+        text(c, TimeU.hhmm(nowMs), 26, 236, 108, TF_MONO_B, BLACK, Paint.Align.LEFT);
+        text(c, "일출 " + state.sunrise + "  ·  일몰 " + state.sunset, 30, 270, 21, TF_SANS, BLACK, Paint.Align.LEFT);
 
-        drawWeatherBlock(c);
+        drawWeatherBox0(c);
+        drawMarkets(c);
 
-        hline(c, 28, 538, 486, 2);
-
-        drawFx(c);
+        // ---- Right column ----
+        drawMiniCards(c);
+        drawHourly(c);
+        drawWeekly(c);
     }
 
-    private void drawWeatherBlock(Canvas c) {
+    private void drawWeatherBox0(Canvas c) {
+        float l = 24, t = 286, r = 540, b = 468;
+        strokeRect(c, l, t, r, b, 3, BLACK);
         if (!state.hasWeather) {
-            text(c, "날씨를 불러오는 중…", 30, 400, 28, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "날씨를 불러오는 중…", (l + r) / 2f, (t + b) / 2f + 8, 24, TF_SANS, BLACK, Paint.Align.CENTER);
             return;
         }
-        drawWeatherIcon(c, 100, 390, 62, Wmo.icon(state.code, state.isDay));
+        drawWeatherIcon(c, 88, 378, 50, Wmo.icon(state.code, state.isDay));
 
-        String t = fmtTemp(state.temp);
-        text(c, t, 184, 414, 98, TF_SERIF_B, BLACK, Paint.Align.LEFT);
-        float tw = textWidth(t, 98, TF_SERIF_B);
-        float tx = 184 + tw + 16;
-        if (tx > 370) {
-            tx = 370;
+        String tempStr = fmtTemp(state.temp);
+        text(c, tempStr, 152, 404, 86, TF_SERIF_B, BLACK, Paint.Align.LEFT);
+        float tw = textWidth(tempStr, 86, TF_SERIF_B);
+        float tx = 152 + tw + 16;
+        if (tx > 340) {
+            tx = 340;
         }
 
         String cond = Wmo.text(state.code);
-        text(c, ellipsize(cond, 30, TF_SANS_B, 538 - tx), tx, 350, 30, TF_SANS_B, BLACK, Paint.Align.LEFT);
-        text(c, "체감 " + fmtTemp(state.feels), tx, 390, 22, TF_SANS, BLACK, Paint.Align.LEFT);
-        text(c, "최저 " + fmtTemp(state.tmin) + " 최고 " + fmtTemp(state.tmax), tx, 422, 20, TF_SANS, BLACK, Paint.Align.LEFT);
+        text(c, ellipsize(cond, 25, TF_SANS_B, r - 12 - tx), tx, 338, 25, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        text(c, "최고 " + fmtTemp(state.tmax) + " · 최저 " + fmtTemp(state.tmin), tx, 372, 18, TF_SANS, BLACK, Paint.Align.LEFT);
+
+        int precip = todayPrecip();
+        String feel = "체감 " + fmtTemp(state.feels);
+        String pr = precip >= 0 ? ("강수 " + precip + "%") : "강수 --%";
+        text(c, feel + " · " + pr, tx, 398, 18, TF_SANS, BLACK, Paint.Align.LEFT);
     }
 
-    private void drawFx(Canvas c) {
-        text(c, "오늘의 환율 (매매기준)", 28, 524, 24, TF_SANS_B, BLACK, Paint.Align.LEFT);
-        String dateStr = (state.hasFx && state.fxDate.length() > 0)
-                ? state.fxDate.replace("-", ".") + " 기준" : "";
-        text(c, dateStr, 538, 522, 18, TF_SANS, BLACK, Paint.Align.RIGHT);
-
-        float top = 540;
-        float rowH = 134;
-        float gap = 10;
-        drawFxRow(c, top, "EUR · 유로 1€", "1유로", state.hasFx ? fmtWon(state.eurKrw) : "—");
-        drawFxRow(c, top + (rowH + gap), "USD · 달러 1$", "1달러", state.hasFx ? fmtWon(state.usdKrw) : "—");
-        drawFxRow(c, top + 2 * (rowH + gap), "JPY · 엔화 100¥", "100엔", state.hasFx ? fmtWon(state.jpy100Krw) : "—");
-
-        float by = top + 3 * rowH + 2 * gap + 28; // 990
-        text(c, "출처: Frankfurter (ECB 기준환율)", 28, by, 17, TF_SANS, BLACK, Paint.Align.LEFT);
-        String nxt = nextRefreshMs > 0 ? TimeU.hhmm(nextRefreshMs) : "--:--";
-        text(c, "다음 자동 갱신 " + nxt, 538, by, 17, TF_SANS, BLACK, Paint.Align.RIGHT);
+    private int todayPrecip() {
+        if (state.days != null && state.days.size() > 0) {
+            return state.days.get(0).precip;
+        }
+        return -1;
     }
 
-    private void drawFxRow(Canvas c, float top, String label, String sub, String value) {
-        float l = 28, r = 538, t = top, b = top + 134;
-        fillRect(c, l, t, r, b, WHITE);
+    private void drawMarkets(Canvas c) {
+        text(c, "환율 · 주요 지표", 28, 500, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        String note = state.hasFx && state.fxDate != null && state.fxDate.length() > 0
+                ? "ECB " + state.fxDate.replace("-", ".") + " 기준 · Yahoo" : "ECB · Yahoo";
+        text(c, note, 540, 498, 14, TF_SANS, BLACK, Paint.Align.RIGHT);
+
+        float l = 24, t = 512, r = 540, b = 1000;
         strokeRect(c, l, t, r, b, 3, BLACK);
-        text(c, label, l + 16, t + 46, 27, TF_SANS_B, BLACK, Paint.Align.LEFT);
-        text(c, sub, l + 16, t + 76, 18, TF_SANS, BLACK, Paint.Align.LEFT);
-        text(c, value, r - 16, t + 116, 40, TF_MONO_B, BLACK, Paint.Align.RIGHT);
+
+        String[] labels = {"EUR · 유로 1€", "USD · 달러 1$", "JPY · 엔화 100¥", "코스피", "코스닥", "나스닥", "S&P500", "금(oz)", "비트코인"};
+        float rowH = (b - t) / 9f;
+
+        for (int i = 0; i < 9; i++) {
+            float y = t + i * rowH;
+            if (i > 0) {
+                hline(c, l + 1, r - 1, y, 1, BLACK);
+            }
+            float base = y + rowH / 2f + 7f;
+            text(c, labels[i], l + 16, base, 19, TF_SANS_B, BLACK, Paint.Align.LEFT);
+
+            if (i == 0) {
+                text(c, state.hasFx ? fmtWon(state.eurKrw) : "—", r - 16, base + 1, 22, TF_MONO_B, BLACK, Paint.Align.RIGHT);
+            } else if (i == 1) {
+                text(c, state.hasFx ? fmtWon(state.usdKrw) : "—", r - 16, base + 1, 22, TF_MONO_B, BLACK, Paint.Align.RIGHT);
+            } else if (i == 2) {
+                text(c, state.hasFx ? fmtWon(state.jpy100Krw) : "—", r - 16, base + 1, 22, TF_MONO_B, BLACK, Paint.Align.RIGHT);
+            } else {
+                String key = Markets.KEYS[i - 3];
+                String val;
+                double v = state.quoteValue(key);
+                if (Double.isNaN(v)) {
+                    val = "—";
+                } else if ("gold".equals(key)) {
+                    val = "$" + fmtNum(v, 2);
+                } else if ("btc".equals(key)) {
+                    val = "$" + fmtNum(v, 0);
+                } else {
+                    val = fmtNum(v, 2);
+                }
+                String pct = fmtPct(state.quoteChange(key));
+                float pctW = pct.length() > 0 ? textWidth(pct, 17, TF_MONO) : 0f;
+                if (pct.length() > 0) {
+                    text(c, pct, r - 16, base + 1, 17, TF_MONO, BLACK, Paint.Align.RIGHT);
+                }
+                text(c, val, r - 16 - (pctW > 0 ? pctW + 8 : 0), base, 21, TF_MONO_B, BLACK, Paint.Align.RIGHT);
+            }
+        }
     }
 
     // ------------------------------------------------------------------
-    // Weather icon (solid black silhouettes — crisp on E-Ink)
+    // Page 0 right column: mini cards, hourly, weekly
+    // ------------------------------------------------------------------
+
+    private void drawMiniCards(Canvas c) {
+        float x0 = 558;
+        float totalW = 866;
+        float gap = 8;
+        float w = (totalW - gap * 4) / 5f;
+        float y = 104;
+        float h = 104;
+
+        String[] labels = {"미세먼지 PM10", "초미세 PM2.5", "자외선 (최대)", "습도", "풍속"};
+        String[] values = new String[5];
+        String[] subs = new String[5];
+        boolean a = state.hasAir;
+        boolean wth = state.hasWeather;
+
+        values[0] = (a && !Double.isNaN(state.pm10)) ? String.valueOf(Math.round(state.pm10)) : "--";
+        subs[0] = a ? ("µg/m³ · " + Wmo.pm10Grade(state.pm10)) : "—";
+        values[1] = (a && !Double.isNaN(state.pm25)) ? String.valueOf(Math.round(state.pm25)) : "--";
+        subs[1] = a ? ("µg/m³ · " + Wmo.pm25Grade(state.pm25)) : "—";
+
+        double uv = !Double.isNaN(state.uvMax) ? state.uvMax : state.uvNow;
+        values[2] = Double.isNaN(uv) ? "--" : String.format(Locale.US, "%.1f", uv);
+        subs[2] = Double.isNaN(uv) ? "—" : Wmo.uvGrade(uv);
+
+        values[3] = (wth && state.humidity >= 0) ? (state.humidity + "%") : "--";
+        subs[3] = "상대습도";
+
+        values[4] = (wth && state.windKmh >= 0) ? String.valueOf(state.windKmh) : "--";
+        subs[4] = wth ? ("km/h · " + Wmo.windName(state.windDir)) : "—";
+
+        for (int i = 0; i < 5; i++) {
+            float x = x0 + i * (w + gap);
+            fillRect(c, x, y, x + w, y + 30, BLACK);
+            text(c, labels[i], x + w / 2f, y + 21, 18, TF_SANS_B, WHITE, Paint.Align.CENTER);
+            text(c, values[i], x + w / 2f, y + 76, 38, TF_MONO_B, BLACK, Paint.Align.CENTER);
+            text(c, ellipsize(subs[i], 17, TF_SANS, w - 8), x + w / 2f, y + 98, 17, TF_SANS, BLACK, Paint.Align.CENTER);
+            strokeRect(c, x, y, x + w, y + h, 3, BLACK);
+        }
+    }
+
+    private void drawHourly(Canvas c) {
+        float x0 = 558;
+        float x1 = 1424;
+        text(c, "시간별 날씨 (3시간 간격)", x0 + 2, 244, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        text(c, "아이콘 · 기온 · 강수확률 %", x1, 242, 15, TF_SANS, BLACK, Paint.Align.RIGHT);
+        hline(c, x0, x1, 254, 2, BLACK);
+
+        strokeRect(c, x0, 262, x1, 516, 2, BLACK);
+
+        List<DashboardState.HourPoint> pts = state.hours;
+        if (pts == null || pts.size() < 2) {
+            text(c, "시간별 데이터를 불러오는 중…", (x0 + x1) / 2f, 400, 24, TF_SANS, BLACK, Paint.Align.CENTER);
+            return;
+        }
+        int n = pts.size();
+        float chartL = 602f;
+        float chartR = 1400f;
+        float chartT = 346f;
+        float chartB = 446f;
+        float iconY = 294f;
+
+        double mn = Double.MAX_VALUE;
+        double mx = -Double.MAX_VALUE;
+        for (int i = 0; i < n; i++) {
+            double t = pts.get(i).temp;
+            if (t < mn) mn = t;
+            if (t > mx) mx = t;
+        }
+        double yMin = Math.floor(mn - 0.6);
+        double yMax = Math.ceil(mx + 0.6);
+        if (yMax - yMin < 2.0) {
+            yMax += 1.0;
+            yMin -= 1.0;
+        }
+
+        // horizontal guide lines (top / mid / bottom) — light gray so the data line stays dominant
+        for (int g = 0; g < 3; g++) {
+            float yy = chartT + (chartB - chartT) * g / 2f;
+            hline(c, chartL - 12, chartR + 12, yy, 1, GRAY);
+        }
+
+        float[] xs = new float[n];
+        float[] ys = new float[n];
+        for (int i = 0; i < n; i++) {
+            xs[i] = chartL + (chartR - chartL) * i / (float) (n - 1);
+            double t = pts.get(i).temp;
+            ys[i] = chartB - (float) ((t - yMin) / (yMax - yMin)) * (chartB - chartT);
+        }
+
+        Path path = new Path();
+        for (int i = 0; i < n; i++) {
+            if (i == 0) {
+                path.moveTo(xs[i], ys[i]);
+            } else {
+                path.lineTo(xs[i], ys[i]);
+            }
+        }
+        pStroke.setColor(BLACK);
+        pStroke.setStyle(Paint.Style.STROKE);
+        pStroke.setStrokeWidth(4.5f);
+        pStroke.setStrokeJoin(Paint.Join.ROUND);
+        pStroke.setStrokeCap(Paint.Cap.ROUND);
+        pStroke.setAntiAlias(true);
+        c.drawPath(path, pStroke);
+        pStroke.setStrokeJoin(Paint.Join.MITER);
+        pStroke.setStrokeCap(Paint.Cap.BUTT);
+
+        // midnight / day boundary dashed line
+        for (int i = 1; i < n; i++) {
+            String prev = pts.get(i - 1).time;
+            String cur = pts.get(i).time;
+            if (prev.length() >= 10 && cur.length() >= 10 && !prev.substring(0, 10).equals(cur.substring(0, 10))) {
+                float mid = (xs[i - 1] + xs[i]) / 2f;
+                dashV(c, mid, 270f, 508f);
+            }
+        }
+
+        String curHour = TimeU.format("yyyy-MM-dd'T'HH", nowMs);
+
+        // icons + dots + labels
+        for (int i = 0; i < n; i++) {
+            DashboardState.HourPoint p = pts.get(i);
+
+            int code = p.code >= 0 ? p.code : state.code;
+            drawWeatherIcon(c, xs[i], iconY, 15f, Wmo.icon(code, p.isDay));
+
+            pFill.setColor(WHITE);
+            pFill.setStyle(Paint.Style.FILL);
+            pFill.setAntiAlias(true);
+            c.drawCircle(xs[i], ys[i], 7f, pFill);
+            pFill.setColor(BLACK);
+            c.drawCircle(xs[i], ys[i], 4.5f, pFill);
+            strokeCircle(c, xs[i], ys[i], 7f, 2.2f);
+
+            String tempLbl = Math.round(p.temp) + "°";
+            float ty = ys[i] - 14f;
+            if (ty < 331f) {
+                ty = 331f;
+            }
+            text(c, tempLbl, xs[i], ty, 20, TF_MONO_B, BLACK, Paint.Align.CENTER);
+
+            String hourLbl;
+            if (p.time.length() >= 13 && p.time.substring(0, 13).equals(curHour)) {
+                hourLbl = "지금";
+            } else if (p.time.length() >= 13) {
+                hourLbl = p.time.substring(11, 13) + "시";
+            } else {
+                hourLbl = "";
+            }
+            text(c, hourLbl, xs[i], chartB + 28f, 18, TF_MONO_B, BLACK, Paint.Align.CENTER);
+
+            String pr = p.precip + "%";
+            text(c, pr, xs[i], chartB + 52f, 15, p.precip >= 50 ? TF_MONO_B : TF_MONO, BLACK, Paint.Align.CENTER);
+        }
+    }
+
+    private void strokeCircle(Canvas c, float cx, float cy, float r, float w) {
+        pStroke.setColor(BLACK);
+        pStroke.setStyle(Paint.Style.STROKE);
+        pStroke.setStrokeWidth(w);
+        pStroke.setAntiAlias(true);
+        c.drawCircle(cx, cy, r, pStroke);
+    }
+
+    private void drawWeekly(Canvas c) {
+        float l = 558, t = 524, r = 1424, b = 1000;
+        text(c, "주간 날씨 (7일 예보)", l + 14, 552, 22, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        text(c, "막대 = 주간 최저~최고 범위", r - 16, 550, 14, TF_SANS, BLACK, Paint.Align.RIGHT);
+        strokeRect(c, l, t, r, b, 3, BLACK);
+        hline(c, l + 14, r - 16, 562, 1, GRAY);
+
+        List<DashboardState.DayPoint> days = state.days;
+        if (days == null || days.isEmpty()) {
+            text(c, "주간 예보를 불러오는 중…", (l + r) / 2f, 760, 24, TF_SANS, BLACK, Paint.Align.CENTER);
+            return;
+        }
+
+        int n = Math.min(7, days.size());
+        double weekMin = Double.MAX_VALUE;
+        double weekMax = -Double.MAX_VALUE;
+        for (int i = 0; i < n; i++) {
+            DashboardState.DayPoint d = days.get(i);
+            if (!Double.isNaN(d.tmin) && d.tmin < weekMin) weekMin = d.tmin;
+            if (!Double.isNaN(d.tmax) && d.tmax > weekMax) weekMax = d.tmax;
+        }
+        if (weekMin > weekMax) {
+            weekMin = 0;
+            weekMax = 1;
+        }
+        if (weekMax - weekMin < 2.0) {
+            weekMax += 1.0;
+            weekMin -= 1.0;
+        }
+
+        float rowsTop = 566f;
+        float rowH = (b - rowsTop) / 7f;
+        float labelX = 570f;
+        float iconX = 724f;
+        float condX = 744f;
+        float precipRight = 932f;
+        float tminRight = 998f;
+        float barL = 1010f;
+        float barR = 1352f;
+        float tmaxRight = 1408f;
+
+        for (int i = 0; i < n; i++) {
+            DashboardState.DayPoint d = days.get(i);
+            float top = rowsTop + i * rowH;
+            float mid = top + rowH / 2f;
+            if (i > 0) {
+                hline(c, l + 14, r - 16, top, 1, GRAY);
+            }
+
+            long dayMs = TimeU.parseDateOnly(d.date);
+            String label;
+            if (dayMs <= 0) {
+                label = "--";
+            } else if (i == 0) {
+                label = "오늘 (" + TimeU.md(dayMs) + ")";
+            } else {
+                label = TimeU.weekday(dayMs) + " (" + TimeU.md(dayMs) + ")";
+            }
+            text(c, label, labelX, mid + 6, 17, TF_SANS_B, BLACK, Paint.Align.LEFT);
+
+            drawWeatherIcon(c, iconX, mid, 13f, Wmo.icon(d.code, 1));
+
+            String cond = Wmo.shortText(d.code);
+            text(c, ellipsize(cond, 17, TF_SANS, precipRight - 70f - condX), condX, mid + 6, 17, TF_SANS, BLACK, Paint.Align.LEFT);
+
+            text(c, "강수 " + d.precip + "%", precipRight, mid + 6, 15, d.precip >= 50 ? TF_MONO_B : TF_MONO, BLACK, Paint.Align.RIGHT);
+
+            text(c, fmtTemp(d.tmin), tminRight, mid + 7, 20, TF_MONO_B, BLACK, Paint.Align.RIGHT);
+
+            // temperature range bar: light gray track + thick solid black bar scaled to the week's min–max
+            float trackTop = mid - 4f;
+            float trackBot = mid + 4f;
+            fillRect(c, barL, trackTop, barR, trackBot, GRAY);
+            if (!Double.isNaN(d.tmin) && !Double.isNaN(d.tmax)) {
+                float x1 = barL + (float) ((d.tmin - weekMin) / (weekMax - weekMin)) * (barR - barL);
+                float x2 = barL + (float) ((d.tmax - weekMin) / (weekMax - weekMin)) * (barR - barL);
+                if (x2 < x1) {
+                    float tmp = x1;
+                    x1 = x2;
+                    x2 = tmp;
+                }
+                if (x2 - x1 < 6f) {
+                    float c0 = (x1 + x2) / 2f;
+                    x1 = c0 - 3f;
+                    x2 = c0 + 3f;
+                }
+                x1 = Math.max(barL, x1);
+                x2 = Math.min(barR, x2);
+                fillRect(c, x1, trackTop - 2f, x2, trackBot + 2f, BLACK);
+            }
+
+            text(c, fmtTemp(d.tmax), tmaxRight, mid + 7, 20, TF_MONO_B, BLACK, Paint.Align.RIGHT);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Weather icons (solid black silhouettes — crisp on E-Ink)
     // ------------------------------------------------------------------
 
     private void drawWeatherIcon(Canvas c, float cx, float cy, float r, int icon) {
@@ -445,7 +942,7 @@ public class DashboardView extends View {
         c.drawCircle(cx, cy, r * 0.42f, pFill);
         pStroke.setColor(BLACK);
         pStroke.setStyle(Paint.Style.STROKE);
-        pStroke.setStrokeWidth(Math.max(4f, r * 0.11f));
+        pStroke.setStrokeWidth(Math.max(3f, r * 0.11f));
         pStroke.setStrokeCap(Paint.Cap.ROUND);
         pStroke.setAntiAlias(true);
         for (int i = 0; i < 8; i++) {
@@ -485,7 +982,7 @@ public class DashboardView extends View {
     private void fogLines(Canvas c, float cx, float cy, float r) {
         pStroke.setColor(BLACK);
         pStroke.setStyle(Paint.Style.STROKE);
-        pStroke.setStrokeWidth(Math.max(4f, r * 0.1f));
+        pStroke.setStrokeWidth(Math.max(3f, r * 0.1f));
         pStroke.setStrokeCap(Paint.Cap.ROUND);
         pStroke.setAntiAlias(true);
         c.drawLine(cx - r * 0.5f, cy + r * 0.1f, cx + r * 0.5f, cy + r * 0.1f, pStroke);
@@ -497,7 +994,7 @@ public class DashboardView extends View {
     private void rainLines(Canvas c, float cx, float cy, float r) {
         pStroke.setColor(BLACK);
         pStroke.setStyle(Paint.Style.STROKE);
-        pStroke.setStrokeWidth(Math.max(4f, r * 0.1f));
+        pStroke.setStrokeWidth(Math.max(3f, r * 0.1f));
         pStroke.setStrokeCap(Paint.Cap.ROUND);
         pStroke.setAntiAlias(true);
         for (int i = 0; i < 3; i++) {
@@ -510,7 +1007,7 @@ public class DashboardView extends View {
     private void snowMarks(Canvas c, float cx, float cy, float r) {
         pStroke.setColor(BLACK);
         pStroke.setStyle(Paint.Style.STROKE);
-        pStroke.setStrokeWidth(Math.max(3f, r * 0.075f));
+        pStroke.setStrokeWidth(Math.max(2.5f, r * 0.075f));
         pStroke.setStrokeCap(Paint.Cap.ROUND);
         pStroke.setAntiAlias(true);
         float[] xs = {-0.34f, 0f, 0.34f};
@@ -545,316 +1042,297 @@ public class DashboardView extends View {
     }
 
     // ------------------------------------------------------------------
-    // Right column
+    // PAGE 1 — 일정 · 할 일
     // ------------------------------------------------------------------
 
-    private void drawRight(Canvas c) {
-        drawMiniCards(c);
-        drawHourly(c);
-        drawBottom(c);
+    private void drawPage1(Canvas c) {
+        // ---- Left column ----
+        text(c, TimeU.koreanDate(nowMs), 30, 132, 28, TF_SERIF_B, BLACK, Paint.Align.LEFT);
+        text(c, TimeU.hhmm(nowMs), 26, 236, 108, TF_MONO_B, BLACK, Paint.Align.LEFT);
+        text(c, "일출 " + state.sunrise + "  ·  일몰 " + state.sunset, 30, 270, 21, TF_SANS, BLACK, Paint.Align.LEFT);
+
+        drawWeatherSummary1(c);
+        drawDDay(c);
+
+        // ---- Right column ----
+        drawTodayCard(c);
+        drawTodoCard(c);
     }
 
-    private void drawMiniCards(Canvas c) {
-        float x0 = 558;
-        float totalW = 864;
-        float gap = 8;
-        float w = (totalW - gap * 4) / 5f;
-        float y = 104;
-        float h = 104;
+    private void drawWeatherSummary1(Canvas c) {
+        float l = 24, t = 286, r = 540, b = 412;
+        strokeRect(c, l, t, r, b, 3, BLACK);
 
-        String[] labels = {"미세먼지 PM10", "초미세 PM2.5", "자외선 (최대)", "습도", "풍속"};
-        String[] values = new String[5];
-        String[] subs = new String[5];
-        boolean a = state.hasAir;
-        boolean wth = state.hasWeather;
-
-        values[0] = (a && !Double.isNaN(state.pm10)) ? String.valueOf(Math.round(state.pm10)) : "--";
-        subs[0] = a ? ("µg/m³ · " + Wmo.pm10Grade(state.pm10)) : "—";
-        values[1] = (a && !Double.isNaN(state.pm25)) ? String.valueOf(Math.round(state.pm25)) : "--";
-        subs[1] = a ? ("µg/m³ · " + Wmo.pm25Grade(state.pm25)) : "—";
-
-        double uv = !Double.isNaN(state.uvMax) ? state.uvMax : state.uvNow;
-        values[2] = Double.isNaN(uv) ? "--" : String.format(Locale.US, "%.1f", uv);
-        subs[2] = Double.isNaN(uv) ? "—" : Wmo.uvGrade(uv);
-
-        values[3] = (wth && state.humidity >= 0) ? (state.humidity + "%") : "--";
-        subs[3] = "상대습도";
-
-        values[4] = (wth && state.windKmh >= 0) ? String.valueOf(state.windKmh) : "--";
-        subs[4] = wth ? ("km/h · " + Wmo.windName(state.windDir)) : "—";
-
-        for (int i = 0; i < 5; i++) {
-            float x = x0 + i * (w + gap);
-            fillRect(c, x, y, x + w, y + 30, BLACK);
-            text(c, labels[i], x + w / 2f, y + 21, 18, TF_SANS_B, WHITE, Paint.Align.CENTER);
-            text(c, values[i], x + w / 2f, y + 76, 38, TF_MONO_B, BLACK, Paint.Align.CENTER);
-            text(c, ellipsize(subs[i], 17, TF_SANS, w - 8), x + w / 2f, y + 98, 17, TF_SANS, BLACK, Paint.Align.CENTER);
-            strokeRect(c, x, y, x + w, y + h, 3, BLACK);
-        }
-    }
-
-    private void drawHourly(Canvas c) {
-        float x0 = 558;
-        float x1 = 1424;
-        text(c, "시간별 날씨 (3시간 간격)", x0 + 2, 244, 24, TF_SANS_B, BLACK, Paint.Align.LEFT);
-        text(c, "숫자 = 기온 · 아래 % = 강수확률", x1, 242, 17, TF_SANS, BLACK, Paint.Align.RIGHT);
-        hline(c, x0, x1, 254, 2);
-
-        List<DashboardState.HourPoint> pts = state.hours;
-        if (pts == null || pts.size() < 2) {
-            text(c, "시간별 데이터를 불러오는 중…", (x0 + x1) / 2f, 420, 24, TF_SANS, BLACK, Paint.Align.CENTER);
-            return;
-        }
-        int n = pts.size();
-        float chartL = 600f;
-        float chartR = 1402f;
-        float chartT = 312f;
-        float chartB = 510f;
-
-        double mn = Double.MAX_VALUE;
-        double mx = -Double.MAX_VALUE;
-        for (int i = 0; i < n; i++) {
-            double t = pts.get(i).temp;
-            if (t < mn) mn = t;
-            if (t > mx) mx = t;
-        }
-        double yMin = Math.floor(mn - 0.6);
-        double yMax = Math.ceil(mx + 0.6);
-        if (yMax - yMin < 2.0) {
-            yMax += 1.0;
-            yMin -= 1.0;
-        }
-
-        // horizontal guide lines (top / mid / bottom)
-        for (int g = 0; g < 3; g++) {
-            float yy = chartT + (chartB - chartT) * g / 2f;
-            hline(c, chartL, chartR, yy, 1);
-        }
-
-        float[] xs = new float[n];
-        float[] ys = new float[n];
-        for (int i = 0; i < n; i++) {
-            xs[i] = chartL + (chartR - chartL) * i / (float) (n - 1);
-            double t = pts.get(i).temp;
-            ys[i] = chartB - (float) ((t - yMin) / (yMax - yMin)) * (chartB - chartT);
-        }
-
-        Path path = new Path();
-        for (int i = 0; i < n; i++) {
-            if (i == 0) {
-                path.moveTo(xs[i], ys[i]);
-            } else {
-                path.lineTo(xs[i], ys[i]);
+        if (state.hasWeather) {
+            drawWeatherIcon(c, 78, 338, 34, Wmo.icon(state.code, state.isDay));
+            String tempStr = fmtTemp(state.temp);
+            text(c, tempStr, 126, 352, 54, TF_SERIF_B, BLACK, Paint.Align.LEFT);
+            float tw = textWidth(tempStr, 54, TF_SERIF_B);
+            float tx = 126 + tw + 14;
+            if (tx > 320) {
+                tx = 320;
             }
-        }
-        pStroke.setColor(BLACK);
-        pStroke.setStyle(Paint.Style.STROKE);
-        pStroke.setStrokeWidth(4.5f);
-        pStroke.setStrokeJoin(Paint.Join.ROUND);
-        pStroke.setStrokeCap(Paint.Cap.ROUND);
-        pStroke.setAntiAlias(true);
-        c.drawPath(path, pStroke);
-        pStroke.setStrokeJoin(Paint.Join.MITER);
-        pStroke.setStrokeCap(Paint.Cap.BUTT);
-
-        // day boundary markers
-        for (int i = 1; i < n; i++) {
-            String prev = pts.get(i - 1).time;
-            String cur = pts.get(i).time;
-            if (prev.length() >= 10 && cur.length() >= 10 && !prev.substring(0, 10).equals(cur.substring(0, 10))) {
-                float mid = (xs[i - 1] + xs[i]) / 2f;
-                dashV(c, mid, chartT - 8f, chartB + 58f);
-                long dayMs = TimeU.parseApiTime(cur);
-                String lbl = dayMs > 0 ? TimeU.shortDate(dayMs) : cur.substring(5, 10);
-                text(c, lbl, mid, chartB + 78f, 16, TF_SANS_B, BLACK, Paint.Align.CENTER);
-            }
+            text(c, ellipsize(Wmo.text(state.code), 22, TF_SANS_B, r - 12 - tx), tx, 326, 22, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            text(c, "최고 " + fmtTemp(state.tmax) + " / 최저 " + fmtTemp(state.tmin), tx, 354, 17, TF_SANS, BLACK, Paint.Align.LEFT);
+        } else {
+            text(c, "날씨를 불러오는 중…", 40, 340, 20, TF_SANS, BLACK, Paint.Align.LEFT);
         }
 
-        // dots + labels
-        for (int i = 0; i < n; i++) {
-            DashboardState.HourPoint p = pts.get(i);
-            pFill.setColor(WHITE);
-            pFill.setStyle(Paint.Style.FILL);
-            pFill.setAntiAlias(true);
-            c.drawCircle(xs[i], ys[i], 8f, pFill);
-            pFill.setColor(BLACK);
-            c.drawCircle(xs[i], ys[i], 5.5f, pFill);
-            strokeCircle(c, xs[i], ys[i], 8f, 2.5f);
-
-            String tempLbl = Math.round(p.temp) + "°";
-            float ty = ys[i] - 16f;
-            if (ty < chartT - 2f) {
-                ty = chartT - 2f;
+        // pill badges: 미세 / 초미세 / 강수 %
+        String b1 = "미세 " + (state.hasAir && !Double.isNaN(state.pm10) ? Wmo.pm10Grade(state.pm10) : "—");
+        String b2 = "초미세 " + (state.hasAir && !Double.isNaN(state.pm25) ? Wmo.pm25Grade(state.pm25) : "—");
+        int precip = todayPrecip();
+        String b3 = "강수 " + (precip >= 0 ? precip + "%" : "—");
+        String[] badges = {b1, b2, b3};
+        float x = 40;
+        float py1 = 370, py2 = 400;
+        for (int i = 0; i < badges.length; i++) {
+            float w = textWidth(badges[i], 15, TF_SANS_B) + 24;
+            if (x + w > r - 8) {
+                break;
             }
-            text(c, tempLbl, xs[i], ty, 21, TF_MONO_B, BLACK, Paint.Align.CENTER);
-
-            String hourLbl = p.time.length() >= 13 ? (p.time.substring(11, 13) + "시") : "";
-            text(c, hourLbl, xs[i], chartB + 30f, 19, TF_MONO_B, BLACK, Paint.Align.CENTER);
-
-            String pr = p.precip + "%";
-            text(c, pr, xs[i], chartB + 54f, 16, p.precip >= 50 ? TF_MONO_B : TF_MONO, BLACK, Paint.Align.CENTER);
+            pill(c, x, py1, x + w, py2, badges[i], 15, 2f);
+            x += w + 8;
         }
     }
 
-    private void strokeCircle(Canvas c, float cx, float cy, float r, float w) {
-        pStroke.setColor(BLACK);
-        pStroke.setStyle(Paint.Style.STROKE);
-        pStroke.setStrokeWidth(w);
-        pStroke.setAntiAlias(true);
-        c.drawCircle(cx, cy, r, pStroke);
-    }
-
-    // ------------------------------------------------------------------
-    // Bottom panel: mini calendar + events
-    // ------------------------------------------------------------------
-
-    private void drawBottom(Canvas c) {
-        drawCalendar(c);
-        vline(c, 970, 610, 1004, 2);
-        drawEvents(c, 982, 1424);
-    }
-
-    private void drawCalendar(Canvas c) {
-        float x0 = 558f;
-        float x1 = 954f;
-        float y = 610f;
-        fillRect(c, x0, y, x1, y + 46, BLACK);
-
-        Calendar now = TimeU.cal(nowMs);
-        int year = now.get(Calendar.YEAR);
-        int month = now.get(Calendar.MONTH);
-        text(c, year + "년 " + (month + 1) + "월", x0 + 14, y + 32, 24, TF_SANS_B, WHITE, Paint.Align.LEFT);
-        String monthEn = new SimpleDateFormat("MMMM", Locale.US).format(new Date(nowMs)).toUpperCase(Locale.US);
-        text(c, monthEn, x1 - 12, y + 31, 18, TF_MONO_B, WHITE, Paint.Align.RIGHT);
-
-        float colW = (x1 - x0) / 7f;
-        float headY = y + 46 + 28;
-        String[] wd = {"일", "월", "화", "수", "목", "금", "토"};
-        for (int i = 0; i < 7; i++) {
-            text(c, wd[i], x0 + colW * (i + 0.5f), headY, 18, TF_SANS_B, BLACK, Paint.Align.CENTER);
-        }
-        float lineY = headY + 8;
-        hline(c, x0, x1, lineY, 2);
-
-        Calendar first = (Calendar) now.clone();
-        first.set(Calendar.DAY_OF_MONTH, 1);
-        int firstDow = first.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY;
-        int daysInMonth = now.getActualMaximum(Calendar.DAY_OF_MONTH);
-        int rows = (firstDow + daysInMonth + 6) / 7;
-
-        float gridTop = lineY + 4;
-        float rowH = 46f;
-        float avail = 1004f - gridTop;
-        if (rows * rowH > avail) {
-            rowH = avail / rows;
-        }
-
-        Set<Integer> eventDays = new HashSet<Integer>();
-        for (DashboardState.CalEvent e : state.events) {
-            Calendar ec = TimeU.cal(e.start);
-            if (ec.get(Calendar.YEAR) == year && ec.get(Calendar.MONTH) == month) {
-                eventDays.add(Integer.valueOf(ec.get(Calendar.DAY_OF_MONTH)));
-            }
-        }
-
-        int today = now.get(Calendar.DAY_OF_MONTH);
-        for (int d = 1; d <= daysInMonth; d++) {
-            int idx = firstDow + d - 1;
-            int row = idx / 7;
-            int col = idx % 7;
-            float cx = x0 + colW * (col + 0.5f);
-            float top = gridTop + row * rowH;
-            float cyMid = top + rowH * 0.5f;
-            if (d == today) {
-                float half = rowH * 0.42f;
-                pFill.setColor(BLACK);
-                pFill.setStyle(Paint.Style.FILL);
-                pFill.setAntiAlias(true);
-                c.drawRoundRect(new RectF(cx - 21f, cyMid - half, cx + 21f, cyMid + half), 10f, 10f, pFill);
-                text(c, String.valueOf(d), cx, cyMid + 9f, 24, TF_MONO_B, WHITE, Paint.Align.CENTER);
-            } else {
-                text(c, String.valueOf(d), cx, cyMid + 9f, 24, TF_MONO_B, BLACK, Paint.Align.CENTER);
-                if (eventDays.contains(Integer.valueOf(d))) {
-                    hline(c, cx - 12f, cx + 12f, top + rowH - 4f, 2.5f);
-                }
-            }
-        }
-    }
-
-    private void drawEvents(Canvas c, float x0, float x1) {
-        text(c, "오늘 · 다가오는 일정", x0, 642, 24, TF_SANS_B, BLACK, Paint.Align.LEFT);
-        float y0 = 660f;
+    private void drawDDay(Canvas c) {
+        float l = 24, t = 424, r = 540, b = 1000;
+        strokeRect(c, l, t, r, b, 3, BLACK);
+        text(c, "다가오는 D-Day", l + 16, 456, 22, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        text(c, "30일 이내", r - 16, 454, 14, TF_SANS, BLACK, Paint.Align.RIGHT);
+        hline(c, l + 16, r - 16, 466, 1, GRAY);
 
         if (!state.eventsConfigured) {
-            strokeRect(c, x0, y0, x1, y0 + 196, 3, BLACK);
-            text(c, "Google Calendar 일정 미연결", x0 + 14, y0 + 40, 20, TF_SANS_B, BLACK, Paint.Align.LEFT);
-            text(c, "오른쪽 위 [설정] → 비공개 iCal 주소(.ics)를", x0 + 14, y0 + 80, 18, TF_SANS, BLACK, Paint.Align.LEFT);
-            text(c, "붙여넣고 저장하면 오늘 일정과 다가오는 일정이", x0 + 14, y0 + 110, 18, TF_SANS, BLACK, Paint.Align.LEFT);
-            text(c, "여기에 자동으로 표시됩니다.", x0 + 14, y0 + 140, 18, TF_SANS, BLACK, Paint.Align.LEFT);
-            text(c, "설정 → 내 캘린더 → iCal 비공개 주소 복사", x0 + 14, y0 + 174, 15, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "Google Calendar 일정 미연결", l + 16, 512, 19, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            text(c, "상단 [설정] → 비공개 iCal 주소(.ics)를", l + 16, 548, 17, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "붙여넣고 저장하면 오늘 일정과 다가오는", l + 16, 576, 17, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "D-Day가 여기에 자동으로 표시됩니다.", l + 16, 604, 17, TF_SANS, BLACK, Paint.Align.LEFT);
             return;
         }
 
+        List<DashboardState.CalEvent> upcoming = new ArrayList<DashboardState.CalEvent>();
+        Set<String> seen = new HashSet<String>();
+        for (DashboardState.CalEvent e : state.events) {
+            int diff = TimeU.dayDiff(nowMs, e.start);
+            if (diff < 0 || diff > 30) {
+                continue;
+            }
+            if (e.end <= nowMs) {
+                continue;
+            }
+            String key = TimeU.format("yyyyMMdd", e.start) + "|" + e.title;
+            if (seen.contains(key)) {
+                continue;
+            }
+            seen.add(key);
+            upcoming.add(e);
+        }
+
+        if (upcoming.isEmpty()) {
+            text(c, "앞으로 30일간 등록된 일정이 없습니다.", l + 16, 512, 18, TF_SANS, BLACK, Paint.Align.LEFT);
+            return;
+        }
+
+        float rowsTop = 472f;
+        float rowH = 56f;
+        float pillR = r - 14f;
+        float pillL = pillR - 72f;
+        int max = Math.min(9, upcoming.size());
+        for (int i = 0; i < max; i++) {
+            DashboardState.CalEvent e = upcoming.get(i);
+            float top = rowsTop + i * rowH;
+            if (i > 0) {
+                hline(c, l + 16, r - 16, top, 1, GRAY);
+            }
+            text(c, TimeU.shortDate(e.start), l + 16, top + 35, 16, TF_SANS, BLACK, Paint.Align.LEFT);
+            float titleX = l + 132;
+            float titleMax = pillL - 10 - titleX;
+            text(c, ellipsize(e.title, 19, TF_SANS_B, titleMax), titleX, top + 36, 19, TF_SANS_B, BLACK, Paint.Align.LEFT);
+
+            int diff = TimeU.dayDiff(nowMs, e.start);
+            String dd = diff <= 0 ? "D-DAY" : ("D-" + diff);
+            pill(c, pillL, top + 12, pillR, top + 44, dd, 16, 2.5f);
+        }
+        if (upcoming.size() > max) {
+            text(c, "+" + (upcoming.size() - max) + "건 더", l + 16, 992, 13, TF_SANS, BLACK, Paint.Align.RIGHT);
+        }
+    }
+
+    private void drawTodayCard(Canvas c) {
+        float l = 558, t = 104, r = 1424, b = 520;
+        strokeRect(c, l, t, r, b, 3, BLACK);
+
+        List<DashboardState.CalEvent> today = new ArrayList<DashboardState.CalEvent>();
         long todayStart = TimeU.startOfDay(nowMs);
         long tomorrowStart = todayStart + 86400000L;
-        List<DashboardState.CalEvent> today = new ArrayList<DashboardState.CalEvent>();
-        List<DashboardState.CalEvent> upcoming = new ArrayList<DashboardState.CalEvent>();
         for (DashboardState.CalEvent e : state.events) {
             if (e.start < tomorrowStart && e.end > todayStart) {
                 today.add(e);
-            } else if (e.start >= tomorrowStart) {
-                upcoming.add(e);
             }
         }
 
-        float cur = y0;
-        int shown = 0;
-        for (DashboardState.CalEvent e : today) {
-            if (shown >= 2) {
-                break;
-            }
-            drawTodayRow(c, x0, x1, cur, e);
-            cur += 56f;
-            shown++;
+        text(c, "오늘 일정", l + 14, 140, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        float tw = textWidth("오늘 일정", 23, TF_SANS_B);
+        if (state.eventsConfigured) {
+            pill(c, l + 14 + tw + 10, 117, l + 14 + tw + 10 + 54, 145, today.size() + "건", 15, 2f);
         }
-        for (DashboardState.CalEvent e : upcoming) {
-            if (cur + 46f > 1002f || shown >= 5) {
-                break;
-            }
-            drawUpcomingRow(c, x0, x1, cur, e);
-            cur += 52f;
-            shown++;
+        text(c, TimeU.mediumDate(nowMs), r - 14, 138, 16, TF_SANS, BLACK, Paint.Align.RIGHT);
+        hline(c, l + 14, r - 14, 152, 2, BLACK);
+
+        if (!state.eventsConfigured) {
+            text(c, "Google Calendar 일정 미연결", l + 16, 206, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            text(c, "상단 [설정] → Google Calendar 비공개 iCal 주소(.ics)를", l + 16, 246, 18, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "붙여넣고 저장하면 오늘 일정이 시간순으로 표시됩니다.", l + 16, 276, 18, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "설정 → 내 캘린더 → iCal 비공개 주소 복사", l + 16, 312, 16, TF_SANS, BLACK, Paint.Align.LEFT);
+            return;
         }
 
-        if (shown == 0) {
-            strokeRect(c, x0, y0, x1, y0 + 96, 3, BLACK);
-            text(c, "다가오는 3주간 등록된 일정이 없습니다.", x0 + 14, y0 + 54, 19, TF_SANS, BLACK, Paint.Align.LEFT);
+        if (today.isEmpty()) {
+            text(c, "오늘은 등록된 일정이 없습니다.", l + 16, 212, 20, TF_SANS, BLACK, Paint.Align.LEFT);
+            if (state.eventsError != null && state.eventsError.length() > 0) {
+                text(c, ellipsize("일정 오류: " + state.eventsError, 14, TF_SANS, r - l - 30),
+                        l + 14, b - 14, 14, TF_SANS, BLACK, Paint.Align.LEFT);
+            }
+            return;
+        }
+
+        // "다음 일정" = first event today that has not ended yet
+        int nextIdx = -1;
+        for (int i = 0; i < today.size(); i++) {
+            if (today.get(i).end > nowMs) {
+                nextIdx = i;
+                break;
+            }
+        }
+
+        float rowsTop = 160f;
+        float rowH = 54f;
+        int max = Math.min(6, today.size());
+        for (int i = 0; i < max; i++) {
+            DashboardState.CalEvent e = today.get(i);
+            float top = rowsTop + i * rowH;
+            if (i > 0) {
+                hline(c, l + 14, r - 14, top, 1, GRAY);
+            }
+            String timeStr;
+            if (e.allDay) {
+                timeStr = "종일";
+            } else if (e.end > e.start) {
+                timeStr = TimeU.hhmm(e.start) + " ~ " + TimeU.hhmm(e.end);
+            } else {
+                timeStr = TimeU.hhmm(e.start);
+            }
+            text(c, timeStr, l + 16, top + 35, 19, TF_MONO_B, BLACK, Paint.Align.LEFT);
+
+            boolean isNext = (i == nextIdx);
+            float pillL = r - 112, pillR = r - 14;
+            float titleX = l + 190;
+            float titleMax = (isNext ? pillL : r - 14) - 10 - titleX;
+            text(c, ellipsize(e.title, 22, TF_SANS_B, titleMax), titleX, top + 36, 22, TF_SANS_B, BLACK, Paint.Align.LEFT);
+
+            if (isNext) {
+                pill(c, pillL, top + 11, pillR, top + 43, "다음 일정", 15, 2.5f);
+            }
+        }
+        if (today.size() > max) {
+            text(c, "+" + (today.size() - max) + "건 더 있음", r - 16, b - 14, 15, TF_SANS, BLACK, Paint.Align.RIGHT);
         }
         if (state.eventsError != null && state.eventsError.length() > 0) {
-            text(c, ellipsize("일정 오류: " + state.eventsError, 15, TF_SANS, x1 - x0),
-                    x0, 1000, 15, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, ellipsize("일정 오류: " + state.eventsError, 13, TF_SANS, 420),
+                    l + 14, b - 12, 13, TF_SANS, BLACK, Paint.Align.LEFT);
         }
     }
 
-    private void drawTodayRow(Canvas c, float x0, float x1, float y, DashboardState.CalEvent e) {
-        fillRect(c, x0, y, x1, y + 50, BLACK);
-        String time = e.allDay ? "오늘 종일" : ("오늘 " + TimeU.hhmm(e.start));
-        text(c, time, x0 + 10, y + 32, 21, TF_MONO_B, WHITE, Paint.Align.LEFT);
-        float titleX = x0 + 150;
-        String title = ellipsize(e.title, 23, TF_SANS_B, x1 - titleX - 10);
-        text(c, title, titleX, y + 33, 23, TF_SANS_B, WHITE, Paint.Align.LEFT);
-    }
+    private void drawTodoCard(Canvas c) {
+        todoHits.clear();
+        float l = 558, t = 532, r = 1424, b = 1000;
+        strokeRect(c, l, t, r, b, 3, BLACK);
 
-    private void drawUpcomingRow(Canvas c, float x0, float x1, float y, DashboardState.CalEvent e) {
-        strokeRect(c, x0, y, x1, y + 46, 3, BLACK);
-        text(c, TimeU.shortDate(e.start), x0 + 10, y + 31, 19, TF_SANS_B, BLACK, Paint.Align.LEFT);
-        int diff = TimeU.dayDiff(nowMs, e.start);
-        String dd = diff > 0 ? ("D-" + diff) : "D-DAY";
-        text(c, dd, x1 - 10, y + 31, 19, TF_MONO_B, BLACK, Paint.Align.RIGHT);
-        float titleX = x0 + 136;
-        float titleMax = (x1 - 62) - titleX;
-        String title = ellipsize(e.title, 21, TF_SANS_B, titleMax);
-        text(c, title, titleX, y + 31, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        int done = 0;
+        for (DashboardState.TodoItem td : todos) {
+            if (td.done) {
+                done++;
+            }
+        }
+
+        text(c, "할 일", l + 14, 566, 23, TF_SANS_B, BLACK, Paint.Align.LEFT);
+        float tw = textWidth("할 일", 23, TF_SANS_B);
+        text(c, "(" + done + "/" + todos.size() + ")", l + 14 + tw + 12, 566, 19, TF_MONO_B, BLACK, Paint.Align.LEFT);
+
+        rectAddTodo = new RectF(r - 104, 540, r - 14, 578);
+        drawButton(c, rectAddTodo, "+ 추가", false, 17);
+        text(c, "탭=완료 · 길게/×=삭제", rectAddTodo.left - 12, 566, 13, TF_SANS, BLACK, Paint.Align.RIGHT);
+        hline(c, l + 14, r - 14, 590, 2, BLACK);
+
+        if (todos.isEmpty()) {
+            rectEmptyAdd = new RectF(l + 6, 594, r - 6, b - 6);
+            text(c, "오른쪽 위 [+ 추가]를 눌러", l + 22, 656, 20, TF_SANS, BLACK, Paint.Align.LEFT);
+            text(c, "할 일을 적어 보세요.", l + 22, 690, 20, TF_SANS, BLACK, Paint.Align.LEFT);
+            return;
+        }
+        rectEmptyAdd = null;
+
+        float rowsTop = 598f;
+        float rowH = 54f;
+        int max = Math.min(7, todos.size());
+        for (int i = 0; i < max; i++) {
+            DashboardState.TodoItem td = todos.get(i);
+            float top = rowsTop + i * rowH;
+            if (i > 0) {
+                hline(c, l + 14, r - 14, top, 1, GRAY);
+            }
+
+            // checkbox
+            float bx1 = l + 18, by1 = top + 13, bx2 = bx1 + 26, by2 = by1 + 26;
+            if (td.done) {
+                fillRect(c, bx1, by1, bx2, by2, BLACK);
+                Path chk = new Path();
+                chk.moveTo(bx1 + 6, by1 + 13);
+                chk.lineTo(bx1 + 11, by1 + 19);
+                chk.lineTo(bx1 + 20, by1 + 7);
+                pStroke.setColor(WHITE);
+                pStroke.setStyle(Paint.Style.STROKE);
+                pStroke.setStrokeWidth(3f);
+                pStroke.setStrokeCap(Paint.Cap.ROUND);
+                pStroke.setStrokeJoin(Paint.Join.ROUND);
+                pStroke.setAntiAlias(true);
+                c.drawPath(chk, pStroke);
+                pStroke.setStrokeCap(Paint.Cap.BUTT);
+                pStroke.setStrokeJoin(Paint.Join.MITER);
+            } else {
+                strokeRect(c, bx1, by1, bx2, by2, 2.5f, BLACK);
+            }
+
+            // text
+            float textX = l + 58;
+            float delLeft = r - 70;
+            String shown = ellipsize(td.text, 21, TF_SANS_B, delLeft - 8 - textX);
+            if (td.done) {
+                textStrike(c, shown, textX, top + 35, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            } else {
+                text(c, shown, textX, top + 35, 21, TF_SANS_B, BLACK, Paint.Align.LEFT);
+            }
+
+            // small × delete button on the right
+            float cx = r - 34, cy = top + 27;
+            pStroke.setColor(BLACK);
+            pStroke.setStyle(Paint.Style.STROKE);
+            pStroke.setStrokeWidth(2.5f);
+            pStroke.setAntiAlias(true);
+            pStroke.setStrokeCap(Paint.Cap.BUTT);
+            c.drawLine(cx - 8, cy - 8, cx + 8, cy + 8, pStroke);
+            c.drawLine(cx - 8, cy + 8, cx + 8, cy - 8, pStroke);
+
+            TodoHit h = new TodoHit();
+            h.id = td.id;
+            h.row = new RectF(l + 6, top, delLeft - 8, top + rowH);
+            h.del = new RectF(delLeft - 8, top + 2, r - 8, top + rowH - 2);
+            todoHits.add(h);
+        }
+        if (todos.size() > max) {
+            text(c, "… 앞으로 " + (todos.size() - max) + "개 더 있음", l + 16, b - 12, 13, TF_SANS, BLACK, Paint.Align.LEFT);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -862,7 +1340,7 @@ public class DashboardView extends View {
     // ------------------------------------------------------------------
 
     private void drawFooter(Canvas c) {
-        hline(c, 24, 1424, 1014, 2);
+        hline(c, 24, 1424, 1014, 2, BLACK);
 
         String status;
         if (state.lastError != null && state.lastError.length() > 0) {
@@ -872,8 +1350,22 @@ public class DashboardView extends View {
         } else {
             status = "정상 수신";
         }
-        text(c, ellipsize(status, 16, TF_SANS, 420), 28, 1040, 16, TF_SANS, BLACK, Paint.Align.LEFT);
-        text(c, "Open-Meteo · Frankfurter · Google Calendar iCal", 724, 1040, 17, TF_SANS, BLACK, Paint.Align.CENTER);
-        text(c, "크레마 카르타 플러스 1448×1072", 1424, 1040, 15, TF_SANS, BLACK, Paint.Align.RIGHT);
+        text(c, ellipsize(status, 15, TF_SANS, 430), 28, 1040, 15, TF_SANS, BLACK, Paint.Align.LEFT);
+
+        String center;
+        if (page == PAGE_PLANNER) {
+            center = "자동 갱신 " + refreshLabel() + " · Google Calendar iCal";
+        } else {
+            center = "자동 갱신 " + refreshLabel() + " · Open-Meteo · Frankfurter · Yahoo Finance";
+        }
+        text(c, center, 724, 1040, 15, TF_SANS, BLACK, Paint.Align.CENTER);
+        text(c, "물리키: 양쪽 버튼 = 화면 전환", 1424, 1040, 15, TF_SANS_B, BLACK, Paint.Align.RIGHT);
+    }
+
+    private String refreshLabel() {
+        if (nextRefreshMs <= 0) {
+            return "대기";
+        }
+        return "다음 " + TimeU.hhmm(nextRefreshMs);
     }
 }

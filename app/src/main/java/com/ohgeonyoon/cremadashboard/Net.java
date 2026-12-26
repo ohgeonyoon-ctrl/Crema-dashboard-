@@ -146,16 +146,25 @@ public final class Net {
     }
 
     public static HttpResult get(String httpsUrl, boolean allowHttpFallback) throws IOException {
+        return get(httpsUrl, allowHttpFallback, defaultUserAgent(), null);
+    }
+
+    /** Same as {@link #get(String, boolean)} with a custom User-Agent (some public quote APIs need a browser UA). */
+    public static HttpResult get(String httpsUrl, boolean allowHttpFallback, String userAgent) throws IOException {
+        return get(httpsUrl, allowHttpFallback, userAgent, null);
+    }
+
+    public static HttpResult get(String httpsUrl, boolean allowHttpFallback, String userAgent, String referer) throws IOException {
         IOException first;
         try {
-            return getOnce(httpsUrl, false);
+            return getOnce(httpsUrl, false, userAgent, referer);
         } catch (IOException e) {
             first = e;
         }
         if (allowHttpFallback && httpsUrl.startsWith("https://")) {
             String httpUrl = "http://" + httpsUrl.substring("https://".length());
             try {
-                return getOnce(httpUrl, true);
+                return getOnce(httpUrl, true, userAgent, referer);
             } catch (IOException e) {
                 throw new IOException(first.getMessage() + " / HTTP 대체 실패: " + e.getMessage());
             }
@@ -163,17 +172,25 @@ public final class Net {
         throw first;
     }
 
-    private static HttpResult getOnce(String urlStr, boolean insecure) throws IOException {
+    private static String defaultUserAgent() {
+        return "CremaDashboard/2.0 (Android " + android.os.Build.VERSION.RELEASE + ")";
+    }
+
+    private static HttpResult getOnce(String urlStr, boolean insecure, String userAgent, String referer) throws IOException {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(20000);
+            // Power saving: short timeouts so one failed endpoint never stalls the refresh burst.
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(10000);
             conn.setInstanceFollowRedirects(true);
             conn.setUseCaches(false);
-            conn.setRequestProperty("User-Agent", "CremaDashboard/1.0 (Android " + android.os.Build.VERSION.RELEASE + ")");
+            conn.setRequestProperty("User-Agent", userAgent == null ? defaultUserAgent() : userAgent);
             conn.setRequestProperty("Accept", "*/*");
+            if (referer != null) {
+                conn.setRequestProperty("Referer", referer);
+            }
             if (conn instanceof HttpsURLConnection) {
                 HttpsURLConnection https = (HttpsURLConnection) conn;
                 if (sFactory != null) {

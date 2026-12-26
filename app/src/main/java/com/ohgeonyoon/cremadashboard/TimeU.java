@@ -79,6 +79,26 @@ public final class TimeU {
         return (int) Math.round((b - a) / 86400000.0);
     }
 
+    /** "2026-12-27" -> midnight KST in ms (0 if unparseable). */
+    public static long parseDateOnly(String d) {
+        if (d == null || d.length() < 10) {
+            return 0L;
+        }
+        return parseApiTime(d.substring(0, 10) + "T00:00");
+    }
+
+    /** "12.27" */
+    public static String md(long ms) {
+        Calendar c = cal(ms);
+        return pad2(c.get(Calendar.MONTH) + 1) + "." + pad2(c.get(Calendar.DAY_OF_MONTH));
+    }
+
+    /** "일" */
+    public static String weekday(long ms) {
+        Calendar c = cal(ms);
+        return WEEKDAYS[c.get(Calendar.DAY_OF_WEEK) - 1];
+    }
+
     /** Parses "2026-12-27T07:30" (Open-Meteo local time) to epoch ms. */
     public static long parseApiTime(String s) {
         if (s == null || s.length() < 16) {
