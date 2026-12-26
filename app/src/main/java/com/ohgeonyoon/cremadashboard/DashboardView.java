@@ -59,6 +59,8 @@ public class DashboardView extends View {
     private static final Typeface TF_MONO = Typeface.create("monospace", Typeface.NORMAL);
     private static final Typeface TF_MONO_B = Typeface.create("monospace", Typeface.BOLD);
     private static final Typeface TF_SERIF_B = Typeface.create("serif", Typeface.BOLD);
+    private static final String[] MONTH_EN = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+            "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 
     private final Paint pFill = new Paint();
     private final Paint pStroke = new Paint();
@@ -1311,7 +1313,7 @@ public class DashboardView extends View {
         // crisp black header bar (the v1 signature)
         fillRect(c, l + 2, t + 2, r - 2, t + 46, BLACK);
         text(c, year + "년 " + (month + 1) + "월", l + 14, t + 33, 23, TF_SANS_B, WHITE, Paint.Align.LEFT);
-        String monEn = TimeU.format("MMM yyyy", nowMs).toUpperCase(Locale.US);
+        String monEn = MONTH_EN[month] + " " + year;
         text(c, monEn, r - 12, t + 31, 15, TF_MONO_B, WHITE, Paint.Align.RIGHT);
 
         float colW = (r - l) / 7f;
